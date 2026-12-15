@@ -19,10 +19,22 @@ let kDefaultDisplayMode = 1 // 0 原色 1 线稿 2 灰度隐身
 // 侧边可收起微圆点栏（Edge Dot Dock）
 let kEdgeDockWidth: CGFloat = 22
 let kEdgeDockDotHeight: CGFloat = 22
-let kEdgeDockActionCount = 5
+let kEdgeDockActionCount = 6
 let kEdgeDockActionRowHeight: CGFloat = 22
 let kEdgeDockActionButtonSize: CGFloat = 20
 let kEdgeDockDragThreshold: CGFloat = 3
+let kEdgeDockMaxVisibleMarks = 8
+let kMaxSavedMarks = 12
+let kSavedMarksDefaultsKey = "savedMarks"
+
+/// 收藏的站点 / 本地视频 / 本地小说
+struct SavedMark: Codable, Equatable {
+    var target: String   // 网页 URL 字符串或本地文件路径
+    var title: String
+    var badge: String    // 1 字符极简徽标
+    var sourceKind: String // "web" / "video" / "novel"
+    var sceneMode: Int   // 收藏时的场景 rawValue
+}
 
 enum SceneMode: Int, CaseIterable {
     case shortVideo = 1 // 短视频模式
@@ -118,13 +130,24 @@ final class EdgeDockPanel: NSPanel {
 }
 
 /// 侧边可收起微圆点栏视图：
-/// 收起态只显示最顶部一颗极淡小圆点；单击切换展开/收起下方 5 颗圆形微按钮；
+/// 收起态只显示最顶部一颗极淡小圆点；单击切换展开/收起下方 6 颗圆形微按钮；
+/// 第 6 颗按钮可在主列侧面展开第二列 Mark 微圆点（最上面是 + 加号）；
 /// 按住拖动超过 3pt 则丝滑拖动整个主窗口，绝不误触展开/收起。
 final class EdgeDockView: NSView {
+    private enum HitTarget: Equatable {
+        case main
+        case action(Int) // 1...kEdgeDockActionCount
+        case addMark
+        case mark(Int)
+    }
+
     var onDrag: ((CGSize) -> Void)?
     var onDragEnd: (() -> Void)?
     var onMainDotClick: (() -> Void)?
-    var onAction: ((Int) -> Void)?  // 1...5
+    var onAction: ((Int) -> Void)?  // 1...6
+    var onAddMark: (() -> Void)?
+    var onMarkClick: ((Int) -> Void)?
+    var onMarkRightClick: ((Int, NSPoint) -> Void)?
 
     var interactiveActive = false {
         didSet {
@@ -149,6 +172,39 @@ final class EdgeDockView: NSView {
     var mainTooltip: String = "" {
         didSet { refreshTooltip() }
     }
+    var markDockExpanded = false {
+        didSet {
+            guard oldValue != markDockExpanded else { return }
+            if let w = window { w.invalidateCursorRects(for: self) }
+            needsDisplay = true
+            refreshTooltip()
+        }
+    }
+    var markColumnOnLeft = false {
+        didSet {
+            guard oldValue != markColumnOnLeft else { return }
+            if let w = window { w.invalidateCursorRects(for: self) }
+            needsDisplay = true
+        }
+    }
+    var markBadges: [String] = [] {
+        didSet {
+            if let w = window { w.invalidateCursorRects(for: self) }
+            needsDisplay = true
+        }
+    }
+    var markAddTooltip: String = "" {
+        didSet { refreshTooltip() }
+    }
+    var markTooltips: [String] = [] {
+        didSet { refreshTooltip() }
+    }
+    var activeMarkIndex: Int? {
+        didSet {
+            guard oldValue != activeMarkIndex else { return }
+            needsDisplay = true
+        }
+    }
     var isExpanded = false {
         didSet {
             guard oldValue != isExpanded else { return }
@@ -161,8 +217,13 @@ final class EdgeDockView: NSView {
     var actionButtonCount: Int { kEdgeDockActionCount }
     var visibleActionButtonCount: Int { isExpanded ? kEdgeDockActionCount : 0 }
     var visibleDotCount: Int { 1 + visibleActionButtonCount }
+    /// 第二列可见圆点数量（含最上面的 + 加号按钮）
+    var visibleMarkButtonCount: Int {
+        guard isExpanded, markDockExpanded else { return 0 }
+        return 1 + min(markBadges.count, kEdgeDockMaxVisibleMarks)
+    }
 
-    private var hoveredIndex: Int?
+    private var hoveredTarget: HitTarget?
     private var lastMouse = NSPoint.zero
     private var mouseStart = NSPoint.zero
     private var dragging = false
@@ -185,47 +246,91 @@ final class EdgeDockView: NSView {
             for i in 0..<kEdgeDockActionCount {
                 addCursorRect(actionRect(i), cursor: .pointingHand)
             }
+            if markDockShown {
+                addCursorRect(addMarkRect(), cursor: .pointingHand)
+                let count = min(markBadges.count, kEdgeDockMaxVisibleMarks)
+                for i in 0..<count {
+                    addCursorRect(markRect(i), cursor: .pointingHand)
+                }
+            }
         }
     }
 
+    private var markDockShown: Bool { isExpanded && markDockExpanded }
+
+    private var mainColumnX: CGFloat {
+        (markDockShown && markColumnOnLeft) ? kEdgeDockWidth : 0
+    }
+
+    private var markColumnX: CGFloat {
+        (markDockShown && markColumnOnLeft) ? 0 : kEdgeDockWidth
+    }
+
     private func mainDotRect() -> NSRect {
-        NSRect(x: 0, y: 0, width: kEdgeDockWidth, height: kEdgeDockDotHeight)
+        NSRect(x: mainColumnX, y: 0, width: kEdgeDockWidth, height: kEdgeDockDotHeight)
     }
 
     private func actionRect(_ index: Int) -> NSRect {
-        let x = (kEdgeDockWidth - kEdgeDockActionButtonSize) / 2
+        let x = mainColumnX + (kEdgeDockWidth - kEdgeDockActionButtonSize) / 2
         let y = kEdgeDockDotHeight + CGFloat(index) * kEdgeDockActionRowHeight + (kEdgeDockActionRowHeight - kEdgeDockActionButtonSize) / 2
         return NSRect(x: x, y: y, width: kEdgeDockActionButtonSize, height: kEdgeDockActionButtonSize)
     }
 
-    private func hitIndex(at point: NSPoint) -> Int? {
-        if mainDotRect().contains(point) { return 0 }
+    func addMarkRect() -> NSRect {
+        let x = markColumnX + (kEdgeDockWidth - kEdgeDockActionButtonSize) / 2
+        let y = (kEdgeDockDotHeight - kEdgeDockActionButtonSize) / 2
+        return NSRect(x: x, y: y, width: kEdgeDockActionButtonSize, height: kEdgeDockActionButtonSize)
+    }
+
+    private func markRect(_ index: Int) -> NSRect {
+        let x = markColumnX + (kEdgeDockWidth - kEdgeDockActionButtonSize) / 2
+        let y = kEdgeDockDotHeight + CGFloat(index + 1) * kEdgeDockActionRowHeight + (kEdgeDockActionRowHeight - kEdgeDockActionButtonSize) / 2
+        return NSRect(x: x, y: y, width: kEdgeDockActionButtonSize, height: kEdgeDockActionButtonSize)
+    }
+
+    private func hitTarget(at point: NSPoint) -> HitTarget? {
+        if mainDotRect().contains(point) { return .main }
         guard isExpanded else { return nil }
         for i in 0..<kEdgeDockActionCount where actionRect(i).contains(point) {
-            return i + 1
+            return .action(i + 1)
+        }
+        guard markDockShown else { return nil }
+        if addMarkRect().contains(point) { return .addMark }
+        let count = min(markBadges.count, kEdgeDockMaxVisibleMarks)
+        for i in 0..<count where markRect(i).contains(point) {
+            return .mark(i)
         }
         return nil
     }
 
     private func updateHover(at point: NSPoint?) {
-        let idx = point.flatMap { hitIndex(at: $0) }
-        guard idx != hoveredIndex else { return }
-        hoveredIndex = idx
+        let target = point.flatMap { hitTarget(at: $0) }
+        guard target != hoveredTarget else { return }
+        hoveredTarget = target
         needsDisplay = true
         refreshTooltip()
     }
 
     func refreshTooltip() {
-        guard let idx = hoveredIndex else {
+        guard let target = hoveredTarget else {
             toolTip = mainTooltip
             return
         }
-        if idx == 0 {
+        switch target {
+        case .main:
             toolTip = mainTooltip
-        } else {
+        case .action(let idx):
             let actionIndex = idx - 1
             if actionIndex >= 0 && actionIndex < actionTooltips.count {
                 toolTip = actionTooltips[actionIndex]
+            } else {
+                toolTip = mainTooltip
+            }
+        case .addMark:
+            toolTip = markAddTooltip.isEmpty ? mainTooltip : markAddTooltip
+        case .mark(let idx):
+            if idx >= 0 && idx < markTooltips.count {
+                toolTip = markTooltips[idx]
             } else {
                 toolTip = mainTooltip
             }
@@ -249,7 +354,7 @@ final class EdgeDockView: NSView {
         lastMouse = mouseStart
         dragging = false
         let point = convert(event.locationInWindow, from: nil)
-        hoveredIndex = hitIndex(at: point)
+        hoveredTarget = hitTarget(at: point)
         refreshTooltip()
         needsDisplay = true
     }
@@ -261,7 +366,7 @@ final class EdgeDockView: NSView {
             let dy = p.y - mouseStart.y
             if sqrt(dx * dx + dy * dy) > kEdgeDockDragThreshold {
                 dragging = true
-                hoveredIndex = nil
+                hoveredTarget = nil
                 refreshTooltip()
                 NSCursor.closedHand.push()
                 cursorPushed = true
@@ -290,16 +395,29 @@ final class EdgeDockView: NSView {
             onDragEnd?()
         } else {
             let point = convert(event.locationInWindow, from: nil)
-            if let idx = hitIndex(at: point) {
-                if idx == 0 {
+            if let target = hitTarget(at: point) {
+                switch target {
+                case .main:
                     onMainDotClick?()
-                } else {
+                case .action(let idx):
                     onAction?(idx)
+                case .addMark:
+                    onAddMark?()
+                case .mark(let index):
+                    onMarkClick?(index)
                 }
             }
         }
         updateHover(at: convert(event.locationInWindow, from: nil))
         needsDisplay = true
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let target = hitTarget(at: point), case .mark(let index) = target else { return }
+        let windowRect = convert(markRect(index), to: nil)
+        let screenPoint = window?.convertToScreen(windowRect).origin ?? NSEvent.mouseLocation
+        onMarkRightClick?(index, screenPoint)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -310,13 +428,19 @@ final class EdgeDockView: NSView {
         for i in 0..<kEdgeDockActionCount {
             drawActionButton(i)
         }
+        guard markDockShown else { return }
+        drawAddMarkButton()
+        let count = min(markBadges.count, kEdgeDockMaxVisibleMarks)
+        for i in 0..<count {
+            drawMarkButton(i)
+        }
     }
 
     private func drawMainDot() {
         let d: CGFloat = 9
         let rect = mainDotRect()
         let dotRect = NSRect(x: rect.midX - d / 2, y: rect.midY - d / 2, width: d, height: d)
-        let hovered = hoveredIndex == 0 || dragging
+        let hovered = hoveredTarget == .main || dragging
         let alpha: CGFloat = hovered ? 0.92 : 0.30
         let path = NSBezierPath(ovalIn: dotRect)
         if interactiveActive {
@@ -333,8 +457,9 @@ final class EdgeDockView: NSView {
     private func drawActionButton(_ index: Int) {
         let rect = actionRect(index)
         let actionIndex = index + 1
-        let hovered = hoveredIndex == actionIndex
+        let hovered = hoveredTarget == .action(actionIndex)
         let isToggle = actionIndex == 1
+        let isMarkToggle = actionIndex == kEdgeDockActionCount
         let isMute = actionIndex == 3
         let circle = NSBezierPath(ovalIn: rect)
 
@@ -342,6 +467,9 @@ final class EdgeDockView: NSView {
         var iconColor: NSColor
         if isToggle && interactiveActive {
             fillColor = NSColor(calibratedRed: 0.16, green: 0.74, blue: 0.54, alpha: hovered ? 0.98 : 0.90)
+            iconColor = NSColor(calibratedWhite: 1.0, alpha: 0.98)
+        } else if isMarkToggle && markDockExpanded {
+            fillColor = NSColor(calibratedRed: 0.90, green: 0.64, blue: 0.16, alpha: hovered ? 0.98 : 0.92)
             iconColor = NSColor(calibratedWhite: 1.0, alpha: 0.98)
         } else if isMute && !muted {
             fillColor = NSColor(calibratedRed: 0.22, green: 0.56, blue: 0.92, alpha: hovered ? 0.94 : 0.82)
@@ -365,12 +493,63 @@ final class EdgeDockView: NSView {
         } else {
             symbolName = "circle.fill"
         }
-        guard let image = tintedSymbol(named: symbolName, color: iconColor, pointSize: 10.0) else { return }
-        let maxIcon: CGFloat = 11.0
+        drawSymbol(named: symbolName, in: rect, color: iconColor, pointSize: 10.0, maxIcon: 11.0)
+    }
+
+    private func drawSymbol(named name: String, in rect: NSRect, color: NSColor, pointSize: CGFloat, maxIcon: CGFloat) {
+        guard let image = tintedSymbol(named: name, color: color, pointSize: pointSize) else { return }
         let scale = min(1.0, maxIcon / max(1.0, max(image.size.width, image.size.height)))
         let iconSize = NSSize(width: image.size.width * scale, height: image.size.height * scale)
         let iconRect = NSRect(x: rect.midX - iconSize.width / 2, y: rect.midY - iconSize.height / 2, width: iconSize.width, height: iconSize.height)
         image.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+    }
+
+    private func drawAddMarkButton() {
+        let rect = addMarkRect()
+        let hovered = hoveredTarget == .addMark
+        let circle = NSBezierPath(ovalIn: rect)
+        NSColor(calibratedWhite: 0.10, alpha: hovered ? 0.90 : 0.66).setFill()
+        circle.fill()
+        NSColor(calibratedWhite: 1.0, alpha: hovered ? 0.72 : 0.30).setStroke()
+        circle.lineWidth = 0.7
+        circle.stroke()
+        let iconColor = NSColor(calibratedWhite: 1.0, alpha: hovered ? 0.98 : 0.90)
+        drawSymbol(named: "plus", in: rect, color: iconColor, pointSize: 10.5, maxIcon: 11.0)
+    }
+
+    private func drawMarkButton(_ index: Int) {
+        let rect = markRect(index)
+        let hovered = hoveredTarget == .mark(index)
+        let isActive = activeMarkIndex == index
+        let circle = NSBezierPath(ovalIn: rect)
+        if isActive {
+            NSColor(calibratedRed: 0.22, green: 0.56, blue: 0.92, alpha: hovered ? 0.98 : 0.90).setFill()
+        } else {
+            NSColor(calibratedWhite: 0.10, alpha: hovered ? 0.92 : 0.68).setFill()
+        }
+        circle.fill()
+        if isActive {
+            NSColor(calibratedRed: 0.62, green: 0.86, blue: 1.0, alpha: 0.96).setStroke()
+            circle.lineWidth = 1.4
+        } else {
+            NSColor(calibratedWhite: 1.0, alpha: hovered ? 0.72 : 0.30).setStroke()
+            circle.lineWidth = 0.7
+        }
+        circle.stroke()
+
+        let badge = index < markBadges.count ? markBadges[index] : "★"
+        let font = NSFont.systemFont(ofSize: badge.count > 1 ? 8.0 : 11.0, weight: .bold)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor(calibratedWhite: 1.0, alpha: 0.98),
+            .paragraphStyle: paragraph
+        ]
+        let text = NSAttributedString(string: badge, attributes: attrs)
+        let size = text.size()
+        let textRect = NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2 - 0.5, width: size.width, height: size.height)
+        text.draw(in: textRect)
     }
 
     private func tintedSymbol(named name: String, color: NSColor, pointSize: CGFloat) -> NSImage? {
@@ -460,6 +639,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var edgeDockView: EdgeDockView?
     var edgeDockSide = "right" // "right" / "left"
     var edgeDockExpanded = false
+    var markDockExpanded = false
+    var savedMarks: [SavedMark] = []
     var player: AVPlayer?
 
     var statusItem: NSStatusItem?
@@ -467,6 +648,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var visibilityItem: NSMenuItem?
     var interactiveModeItem: NSMenuItem?
     var edgeDockSideItem: NSMenuItem?
+    var marksRootItem: NSMenuItem?
+    var addMarkMenuItem: NSMenuItem?
+    var marksMenuItems: [NSMenuItem] = []
+    var clearAllMarksItem: NSMenuItem?
+    var clearCookiesItem: NSMenuItem?
     var muteItem: NSMenuItem?
     var displayModeItems: [NSMenuItem] = []
     var sceneModeItems: [NSMenuItem] = []
@@ -577,6 +763,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             selftestSceneDisplayMode = [:]
             edgeDockSide = "right"
             edgeDockExpanded = false
+            markDockExpanded = false
+            savedMarks = []
         } else {
             // 三档显示模式兼容迁移：没有 displayMode key 时按旧的 ghost bool 迁移
             let hadDisplayMode = defaults.object(forKey: "displayMode") != nil
@@ -670,6 +858,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let storedEdgeDockSide = defaults.string(forKey: "edgeDockSide") ?? "right"
             edgeDockSide = storedEdgeDockSide == "left" ? "left" : "right"
             edgeDockExpanded = false
+            markDockExpanded = false
+            loadSavedMarks()
         }
 
         // 线稿颜色「自动（跟随外观）」：监听系统深浅色切换，实时重套魔术布
@@ -2129,9 +2319,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         expanded ? kEdgeDockDotHeight + CGFloat(kEdgeDockActionCount) * kEdgeDockActionRowHeight : kEdgeDockDotHeight
     }
 
+    func edgeDockMarkHeight() -> CGFloat {
+        kEdgeDockDotHeight + CGFloat(1 + min(savedMarks.count, kEdgeDockMaxVisibleMarks)) * kEdgeDockActionRowHeight
+    }
+
+    func edgeDockTotalWidth() -> CGFloat {
+        (edgeDockExpanded && markDockExpanded) ? kEdgeDockWidth * 2 : kEdgeDockWidth
+    }
+
+    func edgeDockTotalHeight() -> CGFloat {
+        let mainHeight = edgeDockHeight(expanded: edgeDockExpanded)
+        if edgeDockExpanded && markDockExpanded {
+            return max(mainHeight, edgeDockMarkHeight())
+        }
+        return mainHeight
+    }
+
     func setupEdgeDock() {
         guard let w = window, edgeDockPanel == nil else { return }
-        let size = NSSize(width: kEdgeDockWidth, height: edgeDockHeight(expanded: edgeDockExpanded))
+        let size = NSSize(width: edgeDockTotalWidth(), height: edgeDockTotalHeight())
         let panel = EdgeDockPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .floating
         panel.isOpaque = false
@@ -2161,6 +2367,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         view.onMainDotClick = { [weak self] in self?.toggleEdgeDockExpanded() }
         view.onAction = { [weak self] index in self?.handleEdgeDockAction(index) }
+        view.onAddMark = { [weak self] in self?.addCurrentMark() }
+        view.onMarkClick = { [weak self] index in self?.handleMarkDotClick(index) }
+        view.onMarkRightClick = { [weak self] index, point in self?.showMarkContextMenu(index: index, at: point) }
         panel.contentView = view
         w.addChildWindow(panel, ordered: .above)
         edgeDockPanel = panel
@@ -2171,37 +2380,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func positionEdgeDock() {
         guard let window = window, let panel = edgeDockPanel else { return }
-        let width = kEdgeDockWidth
-        let height = edgeDockHeight(expanded: edgeDockExpanded)
+        let markShown = edgeDockExpanded && markDockExpanded
+        let width = markShown ? kEdgeDockWidth * 2 : kEdgeDockWidth
+        let height = edgeDockTotalHeight()
         let size = NSSize(width: width, height: height)
         let f = window.frame
         let screen = NSScreen.screens.first(where: { $0.frame.intersects(f) })
         let visible = screen?.visibleFrame
         let onLeft = edgeDockSide == "left"
-        var originX: CGFloat
+
+        // 先按 v0.4.0 规则算出主列贴边/内缘回退后的位置
+        var mainX: CGFloat
         if onLeft {
-            originX = f.minX - width
-            if let v = visible, originX < v.minX + 2 {
+            mainX = f.minX - kEdgeDockWidth
+            if let v = visible, mainX < v.minX + 2 {
                 // 贴在屏幕左边缘会出屏：自动紧贴主窗口内缘
-                originX = f.minX + 2
+                mainX = f.minX + 2
             }
         } else {
-            originX = f.maxX
-            if let v = visible, originX + width > v.maxX - 2 {
+            mainX = f.maxX
+            if let v = visible, mainX + kEdgeDockWidth > v.maxX - 2 {
                 // 贴在屏幕右边缘会出屏：自动紧贴主窗口内缘
-                originX = f.maxX - width - 2
+                mainX = f.maxX - kEdgeDockWidth - 2
             }
         }
+
+        var originX: CGFloat
+        var markOnLeft = false
+        if markShown {
+            if onLeft {
+                // 左侧模式：第二列优先继续向左（外侧）；越界则翻到主列右侧
+                if let v = visible, mainX - kEdgeDockWidth < v.minX + 2 {
+                    markOnLeft = false
+                    originX = mainX
+                } else {
+                    markOnLeft = true
+                    originX = mainX - kEdgeDockWidth
+                }
+            } else {
+                // 右侧模式：第二列优先继续向右（外侧）；越界则翻到主列左侧
+                if let v = visible, mainX + kEdgeDockWidth * 2 > v.maxX - 2 {
+                    markOnLeft = true
+                    originX = mainX - kEdgeDockWidth
+                } else {
+                    markOnLeft = false
+                    originX = mainX
+                }
+            }
+        } else {
+            originX = mainX
+        }
+
         var originY = f.maxY - height
-        if let v = visible, v.width > width + 4, v.height > height + 4 {
-            originX = min(max(originX, v.minX + 2), v.maxX - width - 2)
-            originY = min(max(originY, v.minY + 2), v.maxY - height - 2)
+        if let v = visible {
+            if v.width >= width + 4 {
+                originX = min(max(originX, v.minX + 2), v.maxX - width - 2)
+            }
+            if v.height >= height + 4 {
+                originY = min(max(originY, v.minY + 2), v.maxY - height - 2)
+            }
         }
         let frame = NSRect(x: floor(originX), y: floor(originY), width: width, height: height)
         if panel.frame != frame {
             panel.setFrame(frame, display: true)
         }
         if let view = edgeDockView {
+            if view.markColumnOnLeft != markOnLeft {
+                view.markColumnOnLeft = markOnLeft
+            }
             let bounds = NSRect(origin: .zero, size: size)
             if view.frame != bounds {
                 view.frame = bounds
@@ -2223,16 +2469,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func toggleEdgeDockExpanded() {
-        edgeDockExpanded.toggle()
-        positionEdgeDock()
+        if edgeDockExpanded {
+            // 一键全收起：主列与第二列 Mark 列同时收起，瞬间恢复成 1 颗极淡小圆点
+            edgeDockExpanded = false
+            markDockExpanded = false
+        } else {
+            edgeDockExpanded = true
+            markDockExpanded = false
+        }
         refreshEdgeDock()
+        positionEdgeDock()
+    }
+
+    func toggleMarkDockExpanded() {
+        if !edgeDockExpanded {
+            edgeDockExpanded = true
+            markDockExpanded = true
+        } else {
+            markDockExpanded.toggle()
+        }
+        refreshEdgeDock()
+        positionEdgeDock()
     }
 
     func toggleEdgeDockSide() {
         edgeDockSide = edgeDockSide == "left" ? "right" : "left"
         if !selftest { defaults.set(edgeDockSide, forKey: "edgeDockSide") }
-        positionEdgeDock()
         refreshEdgeDock()
+        positionEdgeDock()
         updateMenuStates()
         flash(edgeDockSide == "left" ? L("侧边小点：左侧", "Edge Dots: Left") : L("侧边小点：右侧", "Edge Dots: Right"))
     }
@@ -2240,6 +2504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func refreshEdgeDock() {
         guard let view = edgeDockView else { return }
         view.isExpanded = edgeDockExpanded
+        view.markDockExpanded = edgeDockExpanded && markDockExpanded
         view.interactiveActive = interactiveActive
         view.muted = muted
         view.mainTooltip = L("拖动移动窗口 · 单击展开/收起", "Drag to Move · Click to Expand/Collapse")
@@ -2262,7 +2527,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             disguiseTip,
             muteTip,
             L("换内容：链接 / 本地视频 / 小说", "Change Content: Link / Video / Novel"),
-            L("隐藏窗口并暂停（⌥H）", "Hide & Pause (⌥H)")
+            L("隐藏窗口并暂停（⌥H）", "Hide & Pause (⌥H)"),
+            markDockExpanded
+                ? L("收起收藏 Mark 列表", "Collapse Marks")
+                : L("收藏 Mark 列表", "Marks List")
         ]
         let toggleSymbol = interactiveActive ? "hand.point.up.left.fill" : "hand.point.up.left"
         let disguiseSymbol: String
@@ -2280,10 +2548,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             disguiseSymbol,
             muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
             "folder.fill",
-            "eye.slash.fill"
+            "eye.slash.fill",
+            "star.fill"
         ]
+        let visibleMarks = Array(savedMarks.prefix(kEdgeDockMaxVisibleMarks))
+        view.markAddTooltip = L("收藏当前页面", "Mark Current Page")
+        view.markBadges = visibleMarks.map { $0.badge }
+        view.markTooltips = visibleMarks.map { "\($0.title) · " + L("右键可删除", "Right-click to remove") }
+        let activeTarget = currentMarkTarget()
+        view.activeMarkIndex = activeTarget.flatMap { target in
+            visibleMarks.firstIndex(where: { $0.target == target })
+        }
         view.refreshTooltip()
         view.needsDisplay = true
+        positionEdgeDock()
     }
 
     func handleEdgeDockAction(_ index: Int) {
@@ -2293,7 +2571,241 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case 3: toggleMute()
         case 4: showEdgeContentMenu()
         case 5: hideWindow()
+        case 6: toggleMarkDockExpanded()
         default: break
+        }
+    }
+
+    // MARK: 收藏 Mark（持久化 / 增删改 / 切换）
+
+    func loadSavedMarks() {
+        if selftest {
+            savedMarks = []
+            return
+        }
+        guard let data = defaults.data(forKey: kSavedMarksDefaultsKey),
+              let decoded = try? JSONDecoder().decode([SavedMark].self, from: data) else {
+            savedMarks = []
+            return
+        }
+        var seen = Set<String>()
+        var list: [SavedMark] = []
+        for item in decoded where !item.target.isEmpty && !seen.contains(item.target) {
+            seen.insert(item.target)
+            list.append(item)
+            if list.count >= kMaxSavedMarks { break }
+        }
+        savedMarks = list
+    }
+
+    func persistSavedMarks() {
+        guard !selftest else { return }
+        if let data = try? JSONEncoder().encode(savedMarks) {
+            defaults.set(data, forKey: kSavedMarksDefaultsKey)
+        }
+    }
+
+    var visibleSavedMarks: [SavedMark] {
+        Array(savedMarks.prefix(kEdgeDockMaxVisibleMarks))
+    }
+
+    func currentMarkTarget() -> String? {
+        guard !showingNotice else { return nil }
+        switch currentSource {
+        case .web(let url): return url.absoluteString
+        case .video(let url): return url.path
+        case .novel(let url): return url.path
+        case .none: return nil
+        }
+    }
+
+    /// 自动提取 1 字符极简徽标：跳过 www. 与标点，英文转大写，中文取首字
+    func makeMarkBadge(from raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasPrefix("www.") {
+            s = String(s.dropFirst(4))
+        }
+        for scalar in s.unicodeScalars {
+            let v = scalar.value
+            if (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) {
+                return String(Character(scalar)).uppercased()
+            }
+            if (v >= 0x4E00 && v <= 0x9FFF)
+                || (v >= 0x3400 && v <= 0x4DBF)
+                || (v >= 0x3040 && v <= 0x30FF)
+                || (v >= 0xAC00 && v <= 0xD7AF) {
+                return String(Character(scalar))
+            }
+        }
+        return "★"
+    }
+
+    func markLocalTitle(_ url: URL) -> String {
+        let name = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? url.lastPathComponent : name
+    }
+
+    func markWebTitle(_ url: URL) -> String {
+        if let t = webView?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            return t
+        }
+        var host = (url.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if host.lowercased().hasPrefix("www.") {
+            host = String(host.dropFirst(4))
+        }
+        return host.isEmpty ? url.absoluteString : host
+    }
+
+    @discardableResult
+    func upsertMark(target: String, title: String, sourceKind: String, sceneRaw: Int) -> (mark: SavedMark, updated: Bool) {
+        let cleanTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanTitle.isEmpty { cleanTitle = cleanTarget }
+        let badge = makeMarkBadge(from: cleanTitle)
+        let mark = SavedMark(target: cleanTarget, title: cleanTitle, badge: badge, sourceKind: sourceKind, sceneMode: sceneRaw)
+        let existingIndex = savedMarks.firstIndex(where: { $0.target == cleanTarget })
+        let updated = existingIndex != nil
+        if let idx = existingIndex {
+            savedMarks.remove(at: idx)
+        }
+        savedMarks.insert(mark, at: 0)
+        if savedMarks.count > kMaxSavedMarks {
+            savedMarks = Array(savedMarks.prefix(kMaxSavedMarks))
+        }
+        persistSavedMarks()
+        return (mark, updated)
+    }
+
+    func marksDidChange() {
+        persistSavedMarks()
+        refreshEdgeDock()
+        positionEdgeDock()
+        if statusItem != nil {
+            rebuildStatusMenu()
+        } else {
+            updateMenuStates()
+        }
+    }
+
+    func addCurrentMark() {
+        guard !showingNotice, let source = currentSource else {
+            flash(L("当前无可收藏内容", "Nothing to mark"))
+            return
+        }
+        let target: String
+        let title: String
+        let kind: String
+        switch source {
+        case .web(let url):
+            target = url.absoluteString
+            title = markWebTitle(url)
+            kind = "web"
+        case .video(let url):
+            target = url.path
+            title = markLocalTitle(url)
+            kind = "video"
+        case .novel(let url):
+            target = url.path
+            title = markLocalTitle(url)
+            kind = "novel"
+        }
+        let result = upsertMark(target: target, title: title, sourceKind: kind, sceneRaw: sceneMode.rawValue)
+        marksDidChange()
+        if result.updated {
+            flash(L("已更新收藏：", "Updated mark: ") + result.mark.title)
+        } else {
+            flash(L("已收藏：", "Marked: ") + result.mark.title)
+        }
+    }
+
+    func deleteMark(target: String) {
+        let before = savedMarks.count
+        savedMarks.removeAll { $0.target == target }
+        guard savedMarks.count != before else { return }
+        marksDidChange()
+        flash(L("已删除收藏", "Mark removed"))
+    }
+
+    func clearAllMarks() {
+        guard !savedMarks.isEmpty else { return }
+        savedMarks.removeAll()
+        marksDidChange()
+        flash(L("已清空收藏", "Marks cleared"))
+    }
+
+    func handleMarkDotClick(_ index: Int) {
+        let visible = visibleSavedMarks
+        guard index >= 0, index < visible.count else { return }
+        openSavedMark(visible[index])
+    }
+
+    func showMarkContextMenu(index: Int, at screenPoint: NSPoint) {
+        let visible = visibleSavedMarks
+        guard index >= 0, index < visible.count else { return }
+        let mark = visible[index]
+        let menu = NSMenu()
+        let deleteItem = NSMenuItem(title: L("删除此收藏", "Remove Mark"), action: #selector(actionDeleteMark(_:)), keyEquivalent: "")
+        deleteItem.target = self
+        deleteItem.representedObject = mark.target
+        menu.addItem(deleteItem)
+        menu.popUp(positioning: nil, at: screenPoint, in: nil)
+    }
+
+    func openSavedMark(_ mark: SavedMark) {
+        let storedMode = SceneMode(rawValue: mark.sceneMode)
+        switch mark.sourceKind {
+        case "web":
+            guard let url = URL(string: mark.target),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                flash(L("无效链接", "Invalid link"))
+                return
+            }
+        case "video", "novel":
+            guard FileManager.default.fileExists(atPath: mark.target) else {
+                flash(L("文件不存在", "File not found"))
+                return
+            }
+        default:
+            return
+        }
+        // 切换内容后自动收起第二列，减少遮挡
+        markDockExpanded = false
+        refreshEdgeDock()
+        positionEdgeDock()
+        switch mark.sourceKind {
+        case "web":
+            if let mode = storedMode, mode != sceneMode {
+                setSceneMode(mode, announce: false)
+            }
+            if let url = URL(string: mark.target) {
+                loadWeb(url)
+            }
+        case "video":
+            if let mode = storedMode, mode != sceneMode {
+                setSceneMode(mode, announce: false)
+            }
+            playLocalVideo(URL(fileURLWithPath: mark.target))
+        case "novel":
+            if let mode = storedMode, mode != sceneMode {
+                setSceneMode(mode, announce: false)
+            }
+            openLocalNovel(URL(fileURLWithPath: mark.target))
+        default:
+            break
+        }
+        window?.orderFrontRegardless()
+        refreshEdgeDock()
+        positionEdgeDock()
+    }
+
+    func clearCookiesAndCache() {
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.flash(self.L("已清除登录态与缓存", "Cookies & cache cleared"))
+            }
         }
     }
 
@@ -2649,6 +3161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         applyGhost()
         applyMuted()
         refreshNewsAutoRefreshTimer()
+        refreshEdgeDock()
     }
 
     func fallbackNovelHTML(title: String, text: String) -> String {
@@ -2858,8 +3371,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         hideHUD()
         if edgeDockExpanded {
             edgeDockExpanded = false
-            refreshEdgeDock()
         }
+        markDockExpanded = false
+        refreshEdgeDock()
         window.orderOut(nil)
         syncEdgeDockVisibility()
         // 窗口隐藏后停止本地 ghostTimer、网页魔术布视频轮询与新闻定时刷新
@@ -3444,6 +3958,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         lineModeItems = []
         opacityMenuItems = []
         languageItems = []
+        marksMenuItems = []
+        marksRootItem = nil
+        addMarkMenuItem = nil
+        clearAllMarksItem = nil
+        clearCookiesItem = nil
 
         let visibility = NSMenuItem(title: L("隐藏窗口　⌥H", "Hide Window　⌥H"), action: #selector(actionToggleVisibility), keyEquivalent: "")
         visibility.target = self
@@ -3589,6 +4108,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         openNovelItem.target = self
         menu.addItem(openNovelItem)
 
+        // 收藏站点 / Marks 子菜单
+        let marksRoot = NSMenuItem(title: L("收藏站点", "Marks"), action: nil, keyEquivalent: "")
+        let marksMenu = NSMenu(title: L("收藏站点", "Marks"))
+        let addMarkItem = NSMenuItem(title: L("收藏当前页面", "Mark Current Page"), action: #selector(actionAddCurrentMark), keyEquivalent: "")
+        addMarkItem.target = self
+        marksMenu.addItem(addMarkItem)
+        addMarkMenuItem = addMarkItem
+        marksMenu.addItem(.separator())
+        let activeMarkTarget = currentMarkTarget()
+        for mark in savedMarks {
+            let entry = NSMenuItem(title: "\(mark.badge)  \(mark.title)", action: #selector(actionOpenSavedMark(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = mark.target
+            entry.state = mark.target == activeMarkTarget ? .on : .off
+            marksMenu.addItem(entry)
+            marksMenuItems.append(entry)
+        }
+        if !savedMarks.isEmpty {
+            marksMenu.addItem(.separator())
+            let clearMarksItem = NSMenuItem(title: L("清空全部收藏", "Clear All Marks"), action: #selector(actionClearAllMarks), keyEquivalent: "")
+            clearMarksItem.target = self
+            marksMenu.addItem(clearMarksItem)
+            clearAllMarksItem = clearMarksItem
+        }
+        marksRoot.submenu = marksMenu
+        menu.addItem(marksRoot)
+        marksRootItem = marksRoot
+
         menu.addItem(.separator())
 
         let reloadItem = NSMenuItem(title: L("重新加载", "Reload"), action: #selector(actionReload), keyEquivalent: "")
@@ -3602,6 +4149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let homeItem = NSMenuItem(title: L("回到首页", "Back to Home"), action: #selector(actionGoHome), keyEquivalent: "")
         homeItem.target = self
         menu.addItem(homeItem)
+
+        let clearCookiesMenuItem = NSMenuItem(title: L("清除网站登录态与缓存", "Clear Cookies & Cache"), action: #selector(actionClearCookiesCache), keyEquivalent: "")
+        clearCookiesMenuItem.target = self
+        menu.addItem(clearCookiesMenuItem)
+        self.clearCookiesItem = clearCookiesMenuItem
 
         menu.addItem(.separator())
 
@@ -3663,6 +4215,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         smartFocusItem?.state = smartFocus ? .on : .off
         autoFitAspectItem?.state = autoFitAspect ? .on : .off
         for item in languageItems { item.state = item.tag == languageMode ? .on : .off }
+        let activeMarkTarget = currentMarkTarget()
+        for item in marksMenuItems {
+            item.state = ((item.representedObject as? String) == activeMarkTarget) ? .on : .off
+        }
         let percent = Int((opacity * 100).rounded())
         for item in opacityMenuItems {
             item.state = item.tag == percent ? .on : .off
@@ -3961,6 +4517,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func actionEdgeDockOpenLink() { openLinkPrompt() }
     @objc func actionEdgeDockOpenVideo() { openLocalVideo() }
     @objc func actionEdgeDockOpenNovel() { openLocalNovelPanel() }
+    @objc func actionAddCurrentMark() { addCurrentMark() }
+    @objc func actionOpenSavedMark(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? String,
+              let mark = savedMarks.first(where: { $0.target == target }) else { return }
+        openSavedMark(mark)
+    }
+    @objc func actionDeleteMark(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? String else { return }
+        deleteMark(target: target)
+    }
+    @objc func actionClearAllMarks() { clearAllMarks() }
+    @objc func actionClearCookiesCache() { clearCookiesAndCache() }
     @objc func actionSetLineMode(_ sender: NSMenuItem) { setLineMode(sender.tag) }
     @objc func actionToggleSmartFocus() { toggleSmartFocus() }
     @objc func actionToggleAutoFitAspect() { toggleAutoFitAspect() }
@@ -4121,6 +4689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         applyMuted()
         refreshNewsAutoRefreshTimer()
         saveState()
+        refreshEdgeDock()
     }
 
     func loadWeb(_ url: URL) {
@@ -4135,6 +4704,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         applyGhost()
         applyMuted()
         refreshNewsAutoRefreshTimer()
+        refreshEdgeDock()
     }
 
     func stopVideo() {
@@ -4215,6 +4785,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         applyGhost()
         applyMuted()
         refreshNewsAutoRefreshTimer()
+        refreshEdgeDock()
     }
 
     @objc func videoDidEnd(_ note: Notification) {
@@ -4286,7 +4857,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         selftestRecord("window.spaces", window.collectionBehavior.contains(.canJoinAllSpaces) && window.collectionBehavior.contains(.fullScreenAuxiliary), "\(window.collectionBehavior.rawValue)")
         selftestRecord("window.clickThrough.default", window.ignoresMouseEvents, "ignores=\(window.ignoresMouseEvents)")
         selftestRecord("window.frame", window.frame.width >= 200 && window.frame.height >= 200, NSStringFromRect(window.frame))
-        // 侧边可收起微圆点栏（Edge Dot Dock）：默认收起单点、展开 5 个操作按钮、再次点击收起、拖动跟随与左右切换
+        // 侧边可收起微圆点栏（Edge Dot Dock）：默认收起单点、展开 6 个操作按钮、再次点击收起、拖动跟随与左右切换
         let dockScreen = NSScreen.main ?? NSScreen.screens.first
         let dockVisible = dockScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let originalFrameForDock = window.frame
@@ -4331,8 +4902,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let expandedHeight = kEdgeDockDotHeight + CGFloat(kEdgeDockActionCount) * kEdgeDockActionRowHeight
             let expandedOK = edgeDockExpanded
                 && dockView.isExpanded
-                && dockView.visibleDotCount == 6
-                && dockView.visibleActionButtonCount == 5
+                && dockView.visibleDotCount == 7
+                && dockView.visibleActionButtonCount == 6
                 && abs(dockPanel.frame.height - expandedHeight) < 0.5
                 && abs(dockPanel.frame.maxY - window.frame.maxY) <= 1.0
                 && dockPanel.frame.minY >= dockVisible.minY - 0.5
@@ -4361,6 +4932,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             toggleEdgeDockSide()
             let backRightOK = edgeDockSide == "right" && abs(dockPanel.frame.minX - window.frame.maxX) <= 1.0
             selftestRecord("edgeDock.side", leftOK && backRightOK, "left=\(leftOK) right=\(backRightOK) side=\(edgeDockSide)")
+
+            // v0.4.1：第 6 颗 Mark 切换按钮与第二列 Mark 微圆点列
+            let savedMarksForTest = savedMarks
+            let savedEdgeDockSideForTest = edgeDockSide
+            let savedNoticeForMarkTest = showingNotice
+            edgeDockSide = "right"
+            edgeDockExpanded = false
+            markDockExpanded = false
+            savedMarks = []
+            refreshEdgeDock()
+            positionEdgeDock()
+            let markButtonOK = dockView.actionButtonCount == 6
+                && dockView.actionSymbols.count == 6
+                && (dockView.actionSymbols[5] == "star.fill" || dockView.actionSymbols[5] == "bookmark.fill")
+                && dockView.actionTooltips.count == 6
+            dockView.onMainDotClick?()
+            let mainExpandedForMark = edgeDockExpanded && dockView.isExpanded && dockView.visibleActionButtonCount == 6
+            let widthBeforeMark = dockPanel.frame.width
+            dockView.onAction?(6)
+            let addRect = dockView.addMarkRect()
+            let markFocusOK = markDockExpanded
+                && dockView.markDockExpanded
+                && dockView.visibleMarkButtonCount == 1
+                && abs(dockPanel.frame.width - kEdgeDockWidth * 2) < 0.5
+                && abs(widthBeforeMark - kEdgeDockWidth) < 0.5
+                && addRect.width > 0
+                && addRect.minX >= -0.5
+                && addRect.maxX <= dockView.bounds.width + 0.5
+                && addRect.maxY <= dockView.bounds.height + 0.5
+                && dockPanel.frame.minX >= dockVisible.minX - 0.5
+                && dockPanel.frame.maxX <= dockVisible.maxX + 0.5
+            let markToggleOK = markButtonOK && mainExpandedForMark && markFocusOK
+            selftestRecord("edgeDock.markToggle", markToggleOK, "button=\(markButtonOK) expanded=\(mainExpandedForMark) mark=\(markFocusOK) width=\(dockPanel.frame.width) addRect=\(NSStringFromRect(addRect))")
+
+            // badge 生成规则：跳过 www.、英文大写、中文取首字
+            let badgeOK = makeMarkBadge(from: "www.youtube.com") == "Y"
+                && makeMarkBadge(from: "Bilibili") == "B"
+                && makeMarkBadge(from: "netflix.com") == "N"
+                && makeMarkBadge(from: "抖音") == "抖"
+            // 首页 / 无内容不可收藏
+            showingNotice = true
+            currentSource = nil
+            addCurrentMark()
+            let emptyMarkOK = savedMarks.isEmpty
+            showingNotice = false
+            // 添加 + 去重更新（移到最前、场景记忆）+ 上限 12 条 / 可见前 8 条 + 删除
+            let firstMark = upsertMark(target: "https://www.douyin.com/", title: "抖音", sourceKind: "web", sceneRaw: SceneMode.shortVideo.rawValue)
+            let addOK = !firstMark.updated
+                && savedMarks.count == 1
+                && firstMark.mark.badge == "抖"
+                && firstMark.mark.sourceKind == "web"
+                && firstMark.mark.sceneMode == SceneMode.shortVideo.rawValue
+            let secondMark = upsertMark(target: "/tmp/lazyscout-mark-test.mp4", title: "MyVideo", sourceKind: "video", sceneRaw: SceneMode.video.rawValue)
+            let addSecondOK = !secondMark.updated
+                && savedMarks.count == 2
+                && savedMarks.first?.target == "/tmp/lazyscout-mark-test.mp4"
+                && secondMark.mark.badge == "M"
+            let dupMark = upsertMark(target: "https://www.douyin.com/", title: "抖音新版", sourceKind: "web", sceneRaw: SceneMode.news.rawValue)
+            let dedupOK = dupMark.updated
+                && savedMarks.count == 2
+                && savedMarks.first?.target == "https://www.douyin.com/"
+                && savedMarks.first?.title == "抖音新版"
+                && savedMarks.first?.badge == "抖"
+                && savedMarks.first?.sceneMode == SceneMode.news.rawValue
+            deleteMark(target: "https://www.douyin.com/")
+            let deleteOK = savedMarks.count == 1
+                && !savedMarks.contains(where: { $0.target == "https://www.douyin.com/" })
+                && savedMarks.first?.target == "/tmp/lazyscout-mark-test.mp4"
+            for i in 0..<15 {
+                _ = upsertMark(target: "https://example.com/\(i)", title: "站点\(i)", sourceKind: "web", sceneRaw: SceneMode.shortVideo.rawValue)
+            }
+            let capOK = savedMarks.count == kMaxSavedMarks && visibleSavedMarks.count == kEdgeDockMaxVisibleMarks
+            deleteMark(target: "https://example.com/14")
+            let trimOK = savedMarks.count == kMaxSavedMarks - 1
+                && !savedMarks.contains(where: { $0.target == "https://example.com/14" })
+            refreshEdgeDock()
+            let viewMarksOK = dockView.markBadges.count == kEdgeDockMaxVisibleMarks
+                && dockView.visibleMarkButtonCount == 1 + kEdgeDockMaxVisibleMarks
+                && dockView.markDockExpanded
+            let expectedTall = max(
+                kEdgeDockDotHeight + CGFloat(kEdgeDockActionCount) * kEdgeDockActionRowHeight,
+                kEdgeDockDotHeight + CGFloat(1 + kEdgeDockMaxVisibleMarks) * kEdgeDockActionRowHeight
+            )
+            let panelTallOK = abs(dockPanel.frame.height - expectedTall) < 0.5
+                && dockPanel.frame.minY >= dockVisible.minY - 0.5
+                && dockPanel.frame.maxY <= dockVisible.maxY + 0.5
+            // 再次点击顶部主小点：主列与第二列同时收起
+            dockView.onMainDotClick?()
+            let collapseBothOK = !edgeDockExpanded
+                && !markDockExpanded
+                && !dockView.isExpanded
+                && !dockView.markDockExpanded
+                && dockView.visibleMarkButtonCount == 0
+                && abs(dockPanel.frame.width - kEdgeDockWidth) < 0.5
+                && abs(dockPanel.frame.height - kEdgeDockDotHeight) < 0.5
+            selftestRecord("edgeDock.markAddAndCollapse", badgeOK && emptyMarkOK && addOK && addSecondOK && dedupOK && deleteOK && capOK && trimOK && viewMarksOK && panelTallOK && collapseBothOK, "badge=\(badgeOK) empty=\(emptyMarkOK) add=\(addOK)/\(addSecondOK) dedup=\(dedupOK) delete=\(deleteOK) cap=\(capOK) trim=\(trimOK) view=\(viewMarksOK) tall=\(panelTallOK) collapse=\(collapseBothOK)")
+
+            // 状态栏菜单：收藏 Mark 子菜单与清除登录态/缓存
+            rebuildStatusMenu()
+            let clearCookiesOK = clearCookiesItem != nil
+                && clearCookiesItem?.action == #selector(actionClearCookiesCache)
+                && clearCookiesItem?.target === self
+                && ((clearCookiesItem?.title.contains("清除网站登录态与缓存") ?? false) || (clearCookiesItem?.title.contains("Clear Cookies & Cache") ?? false))
+            let marksMenuOK = marksRootItem?.submenu != nil
+                && addMarkMenuItem?.action == #selector(actionAddCurrentMark)
+                && addMarkMenuItem?.target === self
+                && marksMenuItems.count == savedMarks.count
+                && marksMenuItems.first?.action == #selector(actionOpenSavedMark(_:))
+                && marksMenuItems.first?.target === self
+                && clearAllMarksItem?.action == #selector(actionClearAllMarks)
+                && clearAllMarksItem?.target === self
+                && ((marksRootItem?.title.contains("收藏") ?? false) || (marksRootItem?.title.contains("Marks") ?? false))
+            selftestRecord("menu.clearCookies", clearCookiesOK && marksMenuOK, "cookies=\(clearCookiesOK) marks=\(marksMenuOK) count=\(marksMenuItems.count)")
+
+            savedMarks = savedMarksForTest
+            markDockExpanded = false
+            edgeDockExpanded = false
+            edgeDockSide = savedEdgeDockSideForTest
+            showingNotice = savedNoticeForMarkTest
+            refreshEdgeDock()
+            positionEdgeDock()
         } else {
             selftestRecord("edgeDock.panel", false, "edge dock not created")
         }
@@ -4433,10 +5125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let savedMuted = muted
         setMuted(false, announce: false)
         let unmutedOK = muted == false
-        let unmuteIconOK = edgeDockView?.actionSymbols.count == 5 && edgeDockView?.actionSymbols[2] == "speaker.wave.2.fill"
+        let unmuteIconOK = edgeDockView?.actionSymbols.count == 6 && edgeDockView?.actionSymbols[2] == "speaker.wave.2.fill"
         setMuted(true, announce: false)
         let mutedOK = muted == true
-        let muteIconOK = edgeDockView?.actionSymbols.count == 5 && edgeDockView?.actionSymbols[2] == "speaker.slash.fill"
+        let muteIconOK = edgeDockView?.actionSymbols.count == 6 && edgeDockView?.actionSymbols[2] == "speaker.slash.fill"
         selftestRecord("mute.toggle", unmutedOK && mutedOK && unmuteIconOK && muteIconOK, "off=\(unmutedOK) on=\(mutedOK) icons=\(unmuteIconOK)/\(muteIconOK)")
         muted = savedMuted
         applyMuted()
@@ -4502,11 +5194,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let savedLanguageMode = languageMode
         languageMode = 1
         refreshEdgeDock()
-        let zhTooltip = edgeDockView?.actionTooltips.count == 5 ? (edgeDockView?.actionTooltips[2] ?? "") : ""
+        let zhTooltip = edgeDockView?.actionTooltips.count == 6 ? (edgeDockView?.actionTooltips[2] ?? "") : ""
         let zhUI = !isEnglishUI() && L("线稿", "Sketch") == "线稿" && zhTooltip.contains("静音")
         languageMode = 2
         refreshEdgeDock()
-        let enTooltip = edgeDockView?.actionTooltips.count == 5 ? (edgeDockView?.actionTooltips[2] ?? "") : ""
+        let enTooltip = edgeDockView?.actionTooltips.count == 6 ? (edgeDockView?.actionTooltips[2] ?? "") : ""
         let enUI = isEnglishUI() && L("线稿", "Sketch") == "Sketch" && enTooltip.lowercased().contains("mute")
         languageMode = savedLanguageMode
         refreshEdgeDock()

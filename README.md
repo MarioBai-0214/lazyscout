@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Pure%20Swift-AppKit-F05138?logo=swift&logoColor=white" alt="Pure Swift / AppKit">
   <img src="https://img.shields.io/badge/Zero-Dependencies-2EA44F" alt="Zero Dependencies">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639" alt="MIT License"></a>
-  <a href="../../releases/tag/v0.4.0"><img src="https://img.shields.io/badge/version-v0.4.0-4C6EF5" alt="v0.4.0"></a>
+  <a href="../../releases/tag/v0.4.1"><img src="https://img.shields.io/badge/version-v0.4.1-4C6EF5" alt="v0.4.1"></a>
 </p>
 
 <p align="center">
@@ -25,8 +25,8 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.4.0"><strong>Download macOS App</strong></a> ·
-  <a href="#whats-new-in-v040">What's New</a> ·
+  <a href="../../releases/tag/v0.4.1"><strong>Download macOS App</strong></a> ·
+  <a href="#whats-new-in-v041">What's New</a> ·
   <a href="#why-lazyscout">Why LazyScout</a> ·
   <a href="#scene-modes">Scene Modes</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
@@ -41,11 +41,12 @@
   <em>Real capture: typing straight into spreadsheet cells through a live NBA broadcast rendered as real-time pencil sketch.</em>
 </p>
 
-## What's New in v0.4.0
+## What's New in v0.4.1
 
-v0.4.0 is a usability release: it shrinks the whole interface down to one tiny edge dot and four keys, simplifies the interaction model to two states, and fixes the "sometimes sound, sometimes not" bug for good.
+v0.4.1 refines the minimal edge-dot interface: saved marks now open from the bottom of the edge dot column, and the menu bar can clear login state and cache in one click.
 
-- **Collapsible Edge Dot Dock** — Out of the box there is only **one faint dot** on the window edge. Drag it to move the window, switch it between the left and right edge from the menu bar, and it stays hidden from screen sharing just like the player. Click it to expand **5 buttons** (Operate / Disguise / Sound / Change Content / Hide); click the top dot to collapse it back. You can start using LazyScout in **10 seconds with zero shortcuts**.
+- **Edge Dot Dock + Saved Marks** — Out of the box there is only **one faint dot** on the window edge. Drag it to move the window, switch it between the left and right edge from the menu bar, and it stays hidden from screen sharing just like the player. Clicking expands the main column to **6 dots** in total; the bottom **`★`** dot opens a **second column of saved marks** to the side. The **`+`** at the top of that column saves the current website / local video / novel and remembers its scene in one click; click any mark dot to switch instantly, right-click to delete, and click the top main dot to collapse everything at once. You can start using LazyScout in **10 seconds with zero shortcuts**.
+- **Clear Login State & Cache (Cookies)** — A new menu-bar item clears website login state and cached data (Cookies) in one click.
 - **2-State Interactive / Stealth Toggle (`⌥T`)** — The old separate click-through and login modes are merged into two clear states. Press `⌥T` once to enter **Interactive**: clickable, Smart Focus paused, original color — click Douyin, log in, or search for a clip. Press `⌥T` again to return to **Stealth**: click-through, full disguise, Smart Focus restored. `⌥⇧B` is kept as a compatibility alias for `⌥T`.
 - **Rock-Solid Audio Sync** — Audio hooks are now injected at `document start` (`atDocumentStart`), traverse into Shadow DOM, keep a mute guard so nothing leaks while muted, and automatically lift pages that force `volume = 0` whenever sound is on. The "sometimes sound, sometimes not" bug is fixed at both ends.
 
@@ -66,7 +67,7 @@ A transparent video window is easy. A window that **disappears into your spreads
 
 ### Download (Recommended)
 
-1. Grab **`LazyScout-0.4.0.zip`** from the [v0.4.0 Release](../../releases/tag/v0.4.0).
+1. Grab **`LazyScout-0.4.1.zip`** from the [v0.4.1 Release](../../releases/tag/v0.4.1).
 2. Unzip and drag **`LazyScout.app`** into `/Applications`. (Chinese macOS shows it as **摸鱼播放器**; English macOS shows **LazyScout**.)
 3. Clear Gatekeeper once:
 
@@ -127,7 +128,7 @@ All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessib
 
 </details>
 
-> The edge dock can be moved between the left and right edges from the menu bar (no extra hotkey). Scenes, Smart Focus, audio, auto-fit, and anti-capture stealth are all in the menu bar too.
+> The edge dock can be moved between the left and right edges from the menu bar (no extra hotkey). Scenes, Smart Focus, audio, auto-fit, anti-capture stealth, and **Clear Login State & Cache (Cookies)** are all in the menu bar too.
 
 > Because these are global `⌥` combos, they shadow Option-key special characters in other apps (e.g. `⌥G` types `©`). Keep that in mind if one collides with your editor.
 
@@ -138,7 +139,7 @@ All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessib
 - **No throttled video redraw**: the real `<video>` is set to `opacity: 0.002` — invisible to you, but still "visible" to WebKit so decoding never throttles — while the sketch canvas is redrawn every frame via `requestAnimationFrame` + `requestVideoFrameCallback`. Frames track the display refresh rate; no 600ms polling stutter, no slideshow.
 - **Local video at 30fps**: `AVPlayerItemVideoOutput` feeds frames into Core Image `CILineOverlay` (or `CIColorControls` for grayscale) through a Metal-backed `CIContext`, rendered onto the overlay layer at 30fps.
 - **Lossless Smart Focus (`⌥F`)**: site rules (Douyin, Bilibili, YouTube, Xiaohongshu, Weibo, …) plus a generic scoring fallback (area, visibility, playback state, centrality) pick the primary `<video>`. An ancestor-chain whitelist keeps the video's path to `body` intact while hiding only off-path siblings — nodes are never deleted or moved, so playback, danmaku, and login state survive. It reads `videoWidth × videoHeight` and snaps the window to the true 16:9 / 9:16 / 21:9 / 4:3 ratio. Articles use semantic selectors + text-density scoring. Interactive mode (`⌥T`) suspends focus and restores the full page, then re-applies it on exit.
-- **Collapsible Edge Dot Dock**: the default UI is one faint, draggable dot hosted in its own non-activating `NSPanel` (`canBecomeKey = false`) with `sharingType = .none`, so it hides from screen capture and screen sharing alongside the player. Clicking expands 5 buttons (Operate / Disguise / Sound / Change Content / Hide); clicking the top dot collapses back to a single dot. The dock's left/right edge is a menu bar setting, not another hotkey.
+- **Collapsible Edge Dot Dock + Saved Marks**: the default UI is one faint, draggable dot hosted in its own non-activating `NSPanel` (`canBecomeKey = false`) with `sharingType = .none`, so it hides from screen capture and screen sharing alongside the player. Clicking expands the main column to 6 dots; the bottom `★` dot opens a second column of saved marks to the side, where `+` saves the current website / local video / novel together with its scene, clicking a mark dot switches instantly, and right-click deletes a mark. Clicking the top main dot collapses everything at once. The dock's left/right edge is a menu bar setting, not another hotkey.
 - **2-state interaction**: the main borderless transparent `NSWindow` (`isOpaque = false`, `.floating`, `canJoinAllSpaces + fullScreenAuxiliary`) uses `sharingType = .none` to stay out of recording, screenshots, and screen sharing; `ignoresMouseEvents` provides Stealth click-through. `⌥T` is a single toggle between Stealth (click-through + disguise + Smart Focus) and Interactive (clickable + original color + full page, Smart Focus paused).
 - **Two-way audio sync**: audio state scripts are injected at `atDocumentStart` for every frame, walk into Shadow DOM to reach nested `video` / `audio` elements, and keep a central mute guard that re-applies muted state so nothing leaks while muted. In sound-on state, pages that force `volume = 0` are automatically lifted back to audible — fixing the "sometimes sound, sometimes not" issue in both directions. Local playback uses `AVPlayer.isMuted` on the same mute state.
 - **Zero-permission native core**: Carbon `RegisterEventHotKey` for global hotkeys (no Accessibility permission), `WKWebView` for web pages, a pure Swift `.txt` reader with UTF-8 / GB18030 / GBK detection, and per-scene `UserDefaults` persistence. Single `swiftc` build, zero third-party packages.
@@ -149,7 +150,7 @@ All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessib
 <summary><b>Known Limitations &amp; FAQ</b></summary>
 
 - **macOS 14+ only.** Built and tested for macOS 14 Sonoma and later; macOS only. `./build_app.sh` builds for your current arch — add `--universal` for Apple Silicon + Intel.
-- **Where are the controls?** Out of the box there is only one faint dot on the window edge. Drag it to move the window, click it to expand 5 buttons, and click the top dot to collapse. Switch the dock between the left and right edge in the menu bar, and find scenes, Smart Focus, audio, and anti-capture stealth there too.
+- **Where are the controls?** Out of the box there is only one faint dot on the window edge. Drag it to move the window, click it to expand a main column of 6 dots, and click the bottom `★` dot to open the second column of saved marks (`+` saves the current website / local video / novel with its scene; click a mark dot to switch instantly, right-click to delete). Click the top main dot to collapse everything. Switch the dock between the left and right edge in the menu bar, and find scenes, Smart Focus, audio, anti-capture stealth, and **Clear Login State & Cache (Cookies)** there too.
 - **Where did `⌥⇧B` login mode go?** It was folded into the two-state `⌥T` toggle: Interactive mode is clickable, original color, and restores the full page; Stealth mode returns to click-through sketch. `⌥⇧B` still works as a compatibility alias for `⌥T`.
 - **Does native WeChat work?** No — WeChat has no web version, so it can't be embedded. Web messengers **WhatsApp, Telegram, Discord, and Slack** all work: load them with `⌥L`, and press `⌥T` to switch to Interactive whenever you want to reply directly.
 - **Menu bar icon disappeared?** When the menu bar runs out of room, macOS tucks the icon into the `<<` overflow area. Double-click LazyScout again to bring the hidden window back.
