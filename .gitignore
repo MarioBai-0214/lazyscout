@@ -1,0 +1,19 @@
+# 构建产物
+build/
+dist/
+
+# macOS
+.DS_Store
+
+# 日志
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# 编辑器
+*.swp
+
+# 仓库内置图标需随源码提交
+!assets/AppIcon.icns

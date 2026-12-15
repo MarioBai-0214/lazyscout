@@ -1,0 +1,154 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/icon-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/icon.png">
+    <img src="assets/icon.png" width="112" alt="LazyScout">
+  </picture>
+</p>
+
+<div align="center"><h1>LazyScout · 摸鱼播放器</h1></div>
+
+<p align="center">
+  <a href="./README.md">English</a> | 简体中文
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/Pure%20Swift-AppKit-F05138?logo=swift&logoColor=white" alt="Pure Swift / AppKit">
+  <img src="https://img.shields.io/badge/Zero-Dependencies-2EA44F" alt="Zero Dependencies">
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639" alt="MIT License"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/version-v0.3.0-4C6EF5" alt="v0.3.0"></a>
+</p>
+
+<p align="center">
+  <em>把球赛直播、视频、网页或本地小说变成<strong>无框线铅笔素描</strong>，直接融进 Excel / 代码 / 文档里——默认鼠标穿透、防投屏隐身、零系统权限、纯原生 Swift。</em>
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><strong>下载 macOS 应用</strong></a> ·
+  <a href="#为什么是-lazyscout">为什么是 LazyScout</a> ·
+  <a href="#场景模式">场景模式</a> ·
+  <a href="#快捷键">快捷键</a> ·
+  <a href="#源码构建">源码构建</a>
+</p>
+
+<p align="center">
+  <img src="assets/demo.gif" width="720" alt="LazyScout 在表格上实时播放 NBA 铅笔素描浮窗">
+</p>
+
+<p align="center">
+  <em>真实录屏：NBA 直播实时转成无框线铅笔素描浮在表格上，鼠标直接穿透打字。</em>
+</p>
+
+## 为什么是 LazyScout
+
+做一个半透明视频窗不难；做一个**融进表格里、你还能照常敲字**的窗口才难。LazyScout 不是给普通画中画换层皮，而是围绕三件事重做：**边缘转 Alpha 的铅笔素描**、**无损 Smart Focus**、**不离开穿透态也能操控播放**。名字里的 Scout，是侦察兵贴着地形伪装、干净撤离，也是体育圈「工位球探」的双关——没有间谍软件那味儿。
+
+|  | 普通半透明画中画 | LazyScout |
+|---|---|---|
+| **画面隐蔽度** | 彩色灰雾色块，一眼穿帮 | **实时边缘检测 + Alpha 通道镂空 + 5px 羽化**——纯色背景彻底透明，只留铅笔轮廓 |
+| **页面杂项** | 整页导航、侧栏、评论、推荐位全挤进小窗 | **`⌥F` Smart Focus** 无损提取主视频 / 正文，自动贴合 **16:9 / 9:16 / 21:9** 真实比例 |
+| **刷片交互** | 每次切下一条都要关穿透、抢焦点、点完再开回来 | 穿透态直接 **`⌥Space`** 暂停、**`⌥↑ / ↓`** 切条 / 快进 10 秒 / 翻页 / 滚屏 |
+| **开会防社死** | 共享屏幕直接泄露 | 默认静音 + **`sharingType = .none`** 防 Zoom / Teams / 腾讯会议投屏 + **`⌥⇧B`** 登录键加 `⇧`，慌忙按 `⌥H` 也不会误触 |
+| **资源与权限** | Electron 几百 MB；还要录屏或辅助功能权限 | **纯原生 Swift、零依赖、零系统权限**，原生中英双语 |
+
+## 30 秒装上用起来
+
+### 下载（推荐）
+
+1. 到 [Latest Release](../../releases/latest) 下载 **`LazyScout-0.3.0.zip`**。
+2. 解压后把 **`LazyScout.app`** 拖进 `/Applications`。（中文 macOS 自动本地化显示为「摸鱼播放器」，英文 macOS 显示 `LazyScout`。）
+3. 首次打开前执行一行，解除 Gatekeeper 隔离：
+
+   ```bash
+   xattr -cr /Applications/LazyScout.app
+   ```
+
+就这一步。启动后复制链接按 `⌥L` 直接加载，接着干活。开源版使用 ad-hoc 签名、没交苹果开发者年费，所以需要手动放行一次；源码完全公开，想自己编译也随时可以。
+
+### 源码构建
+
+只需要 Xcode Command Line Tools（`xcode-select --install`），不用完整版 Xcode，没有任何第三方依赖，10 秒出包：
+
+```bash
+git clone https://github.com/MarioBai-0214/lazyscout.git
+cd lazyscout
+./build_app.sh              # 当前架构
+./build_app.sh --universal  # Apple Silicon + Intel 通用二进制
+```
+
+产物在 `build/LazyScout.app`（构建脚本会自动编译、生成图标、拷贝资源、ad-hoc 签名并跑一遍自检）。
+
+## 场景模式
+
+**四种场景（`⌥1`–`⌥4`）**——每个场景独立记住自己的窗口大小、位置、透明度和显示模式，切回来就是上次离开时的样子。
+
+| 模式 | 快捷键 | 能做什么 |
+|---|---|---|
+| **短视频** | `⌥1` | 竖屏 `380×644`，默认线稿 + 25% 透明；穿透态 `⌥↑ / ↓` 切上一条 / 下一条 |
+| **横屏视频** | `⌥2` | 16:9 `520×293`，默认灰度隐身 + 35% 透明；`⌥↑ / ↓` 快退 / 快进 10 秒，网页与本地视频通用 |
+| **小说** | `⌥3` | 网页正文或本地 `.txt`：自动识别 UTF-8 / GB18030 / GBK、自动记住阅读进度，`⌥G` 切换纯净文字 / 终端日志伪装皮肤；`⌥↑ / ↓` 翻页，`⌥Space` 自动滚屏 |
+| **新闻** | `⌥4` | `460×520` 阅读窗；文字保持锐利，配图自动灰度淡化，可选 1 / 3 / 5 分钟定时静默刷新；`⌥↑ / ↓` 平滑滚屏 |
+
+## 快捷键
+
+全部是 `⌥` 全局组合键（Carbon 热键），播放器不在前台也能触发，且不需要辅助功能权限。
+
+| 快捷键 | 功能 |
+|---|---|
+| `⌥ 1–4` | 切场景：短视频 / 横屏视频 / 小说 / 新闻 |
+| `⌥ L` | 读取剪贴板链接，或打开本地视频 / `.txt` 小说 |
+| `⌥ F` | 智能聚焦：提取主视频 / 正文并自动贴合真实比例（默认开启；登录模式自动还原完整网页） |
+| `⌥ T` | 切换鼠标穿透（关闭后可点击、滚动、操作页面） |
+| `⌥ Space` | 穿透态暂停 / 继续（小说模式切换自动滚屏） |
+| `⌥ ↑ / ↓` | 穿透态切条 / 快退快进 10 秒 / 翻页 / 滚屏（按当前场景） |
+| `⌥ - / =` | 调透明度（5%–100%） |
+| `⌥ M` | 静音 / 开声音（默认静音） |
+| `⌥ G` | 显示模式：线稿 / 灰度 / 原色（小说模式切换纯净文字 / 终端日志皮肤） |
+| `⌥ ⇧ B` | 登录模式：原色 + 可点击 + 不透明，再按恢复（加 `⇧` 防误触，慌忙按 `⌥H` 不会切到相邻 `B`） |
+| `⌥ H` | 隐藏 / 显示窗口（自动暂停播放与滚屏） |
+
+> 因为是全局 `⌥` 组合键，会占用其它 App 里对应的特殊字符输入（例如 `⌥G` 的 `©`）；如与你常用软件冲突请留意。
+
+<details>
+<summary><b>How It Works · 技术原理</b></summary>
+
+- **三级 SVG 滤镜**：页面内容（以及单独画到 `<body>` 外 2D canvas 上的视频帧）依次经过 `feColorMatrix` 亮度灰度 → 3×3 拉普拉斯 `feConvolveMatrix`（`-1 -1 -1 / -1 8 -1 / -1 -1 -1`）提边缘 → 第二个 `feColorMatrix` 把边缘强度映射进 Alpha 通道。背景直接变全透明，只留下线条颜色；四周再套 5px 渐变羽化遮罩，消掉卷积在画布边缘产生的 1px 细框线。
+- **不锁帧的视频重绘**：真正的 `<video>` 设为 `opacity: 0.002`——肉眼不可见，但 WebKit 仍认为它「可见」，不会节流解码；素描画布通过 `requestAnimationFrame` + `requestVideoFrameCallback` 跟随播放逐帧重绘，不靠 600ms 轮询，也不卡成 PPT。
+- **本地视频 30fps**：`AVPlayerItemVideoOutput` 逐帧取画面，交给 Metal 加速的 `CIContext` 跑 Core Image `CILineOverlay`（灰度则用 `CIColorControls`），30fps 绘制到覆盖层。
+- **无损 Smart Focus（`⌥F`）**：先按站点规则（抖音、B 站、YouTube、小红书、微博等）定位主播放器，再用通用评分（面积、可见性、播放状态、中心度）兜底选出主 `<video>`；采用**祖先链白名单 + 兄弟隐藏**，不删除、不搬动节点，所以播放、弹幕和登录态都完好。随后读取 `videoWidth × videoHeight`，把窗口自动贴合到精确的 16:9 / 9:16 / 21:9 / 4:3。小说 / 新闻页面用语义选择器 + 文本密度打分提取正文，隐藏顶栏、侧栏与广告。进入 `⌥⇧B` 登录模式时自动撤掉聚焦还原完整网页，退出后自动恢复。
+- **防投屏与穿透**：无边框透明 `NSWindow`（`isOpaque = false`、`.floating`、`canJoinAllSpaces + fullScreenAuxiliary`）跨桌面并盖住全屏 App；`sharingType = .none` 让窗口从系统级录屏、截图和屏幕共享（Zoom / Teams / 腾讯会议）中隐身。`ignoresMouseEvents` 实现鼠标穿透；左上、右上两个拖动圆点放在独立辅助 `NSPanel` 中（`canBecomeKey = false`、不激活 App），穿透状态下也拉得动窗口。
+- **零权限原生内核**：Carbon `RegisterEventHotKey` 注册全局热键（无需辅助功能权限），`WKWebView` 渲染网页，纯 Swift 本地 `.txt` 阅读器自动识别 UTF-8 / GB18030 / GBK，`UserDefaults` 持久化各场景状态。`swiftc` 直接编译，零第三方依赖。
+
+</details>
+
+<details>
+<summary><b>Known Limitations &amp; FAQ · 已知限制与常见问题</b></summary>
+
+- **仅支持 macOS 14+。** 只提供 macOS 版；`./build_app.sh` 默认构建当前架构，需要 Apple Silicon + Intel 通用二进制请加 `--universal`。
+- **原生微信能用吗？** 暂不支持——微信没有网页版，嵌不进来。**WhatsApp、Telegram、Discord、Slack 网页版**完全支持：`⌥L` 加载后，需要回复时按 `⌥T` 关闭穿透直接打字。
+- **菜单栏图标不见了？** 菜单栏空间不足时，macOS 会把图标收进 `<<` 溢出区；再次双击 App 即可把隐藏的窗口叫回来。
+- **提示「应用已损坏」或被 Gatekeeper 拦截？** 应用是 ad-hoc 签名、未交苹果开发者年费做公证，执行一次 `xattr -cr /Applications/LazyScout.app` 即可；也可以到「系统设置 → 隐私与安全性」点「仍要打开」。源码完全公开，随时可自行构建。
+- **穿透状态下点不了页面？** 这是有意设计。按 `⌥T` 关闭穿透后即可点击、滚动和操作；穿透态仍保留 `⌥Space` 与 `⌥↑ / ↓` 快捷控制。
+- **开会共享屏幕真的看不到？** 系统级录屏、截图和屏幕共享看不到：`sharingType = .none` 只作用于 LazyScout 自己的窗口。手机拍屏或外接相机当然拦不住。
+- **个别站点线稿显示异常？** 滤镜依赖内联 SVG 与样式注入，极少数严格站点可能退化；按 `⌥G` 切回原色，或按 `⌥F` 关掉智能聚焦。
+- **耗电和性能？** 线稿与灰度实时计算，开销取决于内容和硬件；网页视频按屏幕刷新率重绘，本地视频 30fps。不需要时切回原色或按 `⌥H` 隐藏。
+- **格式支持：** 本地视频仅 mp4 / mov / m4v，本地小说仅纯文本 `.txt`，新闻定时刷新仅 1 / 3 / 5 分钟。
+- **还没有播放列表、独立进度条 UI、画中画和开机自启**；按 `⌥H` 隐藏窗口时会自动暂停播放与滚屏。
+- **全局 `⌥` 热键会占用其它 App 的对应特殊字符输入**（例如 `⌥G` 的 `©`），有冲突请留意。
+- **这是间谍软件吗？** 不是。「Scout」取的是侦察兵贴地形伪装、干净撤离，也是体育圈「工位球探」的梗——零遥测、零账号、零后台服务，只处理你自己加载进窗口的内容。
+
+</details>
+
+## Roadmap
+
+- [ ] Homebrew Cask 一键安装（`brew install --cask lazyscout`）
+- [ ] 自定义快捷键
+- [ ] 更多站点 Smart Focus 规则
+- [ ] Windows 版调研
+
+如果 LazyScout 让你的工作日好过了一点，**点个 Star** 或转给同事——欢迎 PR！→ [github.com/MarioBai-0214/lazyscout](https://github.com/MarioBai-0214/lazyscout)
+
+## 许可证
+
+[MIT License](./LICENSE) · Copyright (c) 2026 LazyScout Contributors

@@ -1,0 +1,4053 @@
+import AppKit
+import WebKit
+import AVFoundation
+import CoreImage
+import Metal
+import Carbon.HIToolbox
+import UniformTypeIdentifiers
+
+// MARK: - 常量
+
+let kSignature = OSType(0x4D4F5955) // 'MOYU'
+let kOpacityStep: CGFloat = 0.05
+let kDefaultOpacity: CGFloat = 0.25
+let kNoticeAlpha: CGFloat = 0.92
+let kDefaultMuted = true
+let kDefaultGhost = true
+let kDefaultDisplayMode = 1 // 0 原色 1 线稿 2 灰度隐身
+
+enum SceneMode: Int, CaseIterable {
+    case shortVideo = 1 // 短视频模式
+    case video = 2      // 视频模式（横屏）
+    case novel = 3      // 小说模式（纯净文字 / 本地 txt）
+    case news = 4       // 新闻模式（图片灰度淡化 + 定时静默刷新）
+
+    var title: String {
+        switch self {
+        case .shortVideo: return "短视频"
+        case .video: return "视频"
+        case .novel: return "小说"
+        case .news: return "新闻"
+        }
+    }
+
+    var defaultSize: CGSize {
+        switch self {
+        case .shortVideo: return CGSize(width: 380, height: 644)
+        case .video: return CGSize(width: 520, height: 293)
+        case .novel: return CGSize(width: 420, height: 260)
+        case .news: return CGSize(width: 460, height: 520)
+        }
+    }
+
+    var defaultDisplayMode: Int {
+        switch self {
+        case .shortVideo: return 1
+        case .video: return 2
+        case .novel: return 0
+        case .news: return 0
+        }
+    }
+
+    var defaultOpacity: CGFloat {
+        switch self {
+        case .shortVideo: return 0.25
+        case .video: return 0.35
+        case .novel: return 0.55
+        case .news: return 0.45
+        }
+    }
+}
+
+enum HotKey: UInt32 {
+    case showHide = 1
+    case clickThrough = 2
+    case opacityDown = 3
+    case opacityUp = 4
+    case clipboard = 5
+    case mute = 6
+    case ghost = 7
+    case loginMode = 8
+    case playPause = 9
+    case nextItem = 10
+    case prevItem = 11
+    case scene1 = 12
+    case scene2 = 13
+    case scene3 = 14
+    case scene4 = 15
+    case smartFocus = 16
+}
+
+func log(_ message: String) {
+    FileHandle.standardError.write(("[stealth] \(message)\n").data(using: .utf8)!)
+}
+
+// MARK: - 视图/窗口子类
+
+final class OverlayWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+/// 顶部细条：按住拖动整个窗口。不抢内容区的点击，只在 24pt 高内生效。
+final class DragStripView: NSView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+}
+
+/// 外置拖动圆点所在的辅助面板：不抢键盘焦点、不激活 App，主窗口穿透时也能接住鼠标。
+final class HandlePanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// 窗口内悬浮胶囊 HUD：无焦点、完全鼠标穿透、不抢激活。
+final class HudPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// 窗口角上的小圆点：半透明、悬停时稍微变亮，按住拖动整个主窗口。
+final class HandleDotView: NSView {
+    var onDrag: ((CGSize) -> Void)?
+    private var lastMouse = NSPoint.zero
+    private var hovered = false
+    private var dragging = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        needsDisplay = true
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        dragging = true
+        lastMouse = NSEvent.mouseLocation
+        needsDisplay = true
+        NSCursor.closedHand.push()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let p = NSEvent.mouseLocation
+        let delta = CGSize(width: p.x - lastMouse.x, height: p.y - lastMouse.y)
+        lastMouse = p
+        onDrag?(delta)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragging = false
+        needsDisplay = true
+        NSCursor.pop()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let d: CGFloat = 9
+        let rect = NSRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2, width: d, height: d)
+        let path = NSBezierPath(ovalIn: rect)
+        let a: CGFloat = (hovered || dragging) ? 0.62 : 0.28
+        NSColor(calibratedWhite: 0.42, alpha: a).setFill()
+        path.fill()
+        NSColor(calibratedWhite: 0.98, alpha: min(1, a * 0.9)).setStroke()
+        path.lineWidth = 0.8
+        path.stroke()
+    }
+}
+
+final class PlayerWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class VideoLayerView: NSView {
+    let playerLayer = AVPlayerLayer()
+    let ghostLayer = CALayer()
+    var onClick: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        playerLayer.videoGravity = .resizeAspect
+        playerLayer.backgroundColor = NSColor.clear.cgColor
+        ghostLayer.backgroundColor = NSColor.clear.cgColor
+        ghostLayer.contentsGravity = .resizeAspect
+        ghostLayer.isHidden = true
+        layer?.addSublayer(playerLayer)
+        layer?.addSublayer(ghostLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        playerLayer.frame = bounds
+        ghostLayer.frame = bounds
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+    }
+}
+
+// MARK: - 热键回调（C 函数指针，不能捕获上下文）
+
+private func carbonHotKeyHandler(_ callRef: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
+    guard let event = event else { return noErr }
+    var hotKeyID = EventHotKeyID()
+    let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
+    if status == noErr {
+        let id = hotKeyID.id
+        DispatchQueue.main.async {
+            if let delegate = NSApp.delegate as? AppDelegate {
+                delegate.handleHotKey(id)
+            }
+        }
+    }
+    return noErr
+}
+
+// MARK: - AppDelegate
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+
+    enum Source {
+        case web(URL)
+        case video(URL)
+        case novel(URL)
+    }
+
+    let defaults = UserDefaults.standard
+
+    var window: OverlayWindow!
+    var container: NSView!
+    var webView: PlayerWebView!
+    var videoView: VideoLayerView?
+    var dragStrip: DragStripView!
+    var handles: [MiniHandle] = []
+    var player: AVPlayer?
+
+    struct MiniHandle {
+        let panel: HandlePanel
+        let dot: HandleDotView
+        let left: Bool
+    }
+
+    var statusItem: NSStatusItem?
+    var statusMenu: NSMenu?
+    var visibilityItem: NSMenuItem?
+    var clickThroughItem: NSMenuItem?
+    var muteItem: NSMenuItem?
+    var displayModeItems: [NSMenuItem] = []
+    var sceneModeItems: [NSMenuItem] = []
+    var newsRefreshItems: [NSMenuItem] = []
+    var hideFromScreenShareItem: NSMenuItem?
+    var opacityMenuItems: [NSMenuItem] = []
+    var flashWorkItem: DispatchWorkItem?
+
+    // 窗口内悬浮胶囊 HUD（解决菜单栏图标被收进 << 时 flash 看不见的问题）
+    var hudPanel: HudPanel?
+    var hudLabel: NSTextField?
+    var hudWorkItem: DispatchWorkItem?
+    var hudGeneration = 0
+
+    var hotKeys: [EventHotKeyRef?] = []
+    var hotKeyHandlerRef: EventHandlerRef?
+    var hotKeyStatus: [(name: String, status: OSStatus)] = []
+    var hotKeyHandlerStatus: OSStatus = noErr
+
+    var opacity: CGFloat = kDefaultOpacity
+    var clickThrough = true
+    var muted = kDefaultMuted
+    var displayMode = kDefaultDisplayMode // 0 原色 1 线稿 2 灰度隐身
+    var hideFromScreenShare = true
+    var smartFocus = true
+    var autoFitAspect = true
+    var lineMode = 0 // 0 自动（跟随外观） 1 深色线条 2 浅色线条
+    var lineModeItems: [NSMenuItem] = []
+    var languageMode = 0 // 0 自动跟随系统 1 中文 2 English
+    var languageItems: [NSMenuItem] = []
+    var loginModeItem: NSMenuItem?
+    var smartFocusItem: NSMenuItem?
+    var autoFitAspectItem: NSMenuItem?
+    var loginModeActive = false
+    var loginSavedDisplayMode = kDefaultDisplayMode
+    var loginSavedClickThrough = true
+    var loginSavedOpacity: CGFloat = kDefaultOpacity
+    var showingNotice = true
+    var videoOutput: AVPlayerItemVideoOutput?
+    var videoPreferredTransform: CGAffineTransform = .identity
+    var ghostTimer: Timer?
+    var _ghostContext: CIContext?
+    var ghostContext: CIContext {
+        if let c = _ghostContext { return c }
+        let c: CIContext
+        if MTLCreateSystemDefaultDevice() != nil {
+            c = CIContext(options: [.useSoftwareRenderer: false])
+        } else {
+            c = CIContext(options: [.useSoftwareRenderer: true])
+        }
+        _ghostContext = c
+        return c
+    }
+    var currentSource: Source?
+    var ghostFrames: [WKFrameInfo] = []
+
+    // 场景模式与新闻定时刷新
+    var sceneMode: SceneMode = .shortVideo
+    var newsRefreshInterval = 0
+    var newsAutoRefreshTimer: Timer?
+
+    // 本地 txt 小说阅读器状态
+    var novelLogStyle = false
+    var novelProgressMap: [String: Double] = [:]
+    var novelCurrentURL: URL?
+    var novelText = ""
+    var novelContentInjected = false
+
+    // 自检期间不污染用户真实的场景记忆，用内存表模拟
+    var selftestSceneFrames: [Int: NSRect] = [:]
+    var selftestSceneOpacity: [Int: CGFloat] = [:]
+    var selftestSceneDisplayMode: [Int: Int] = [:]
+
+    var selftest = false
+    var selftestSnapshotPath = "/tmp/lazyscout-selftest.png"
+    var selftestReportPath = "/tmp/lazyscout-selftest.json"
+    var selftestChecks: [[String: Any]] = []
+    var selftestSnapshotStarted = false
+    var selftestFallbackWork: DispatchWorkItem?
+
+    // MARK: 启动
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let env = ProcessInfo.processInfo.environment
+        selftest = env["STEALTH_SELFTEST"] == "1" || CommandLine.arguments.contains("--selftest")
+        if let p = env["STEALTH_SELFTEST_SNAPSHOT"], !p.isEmpty { selftestSnapshotPath = p }
+        if let p = env["STEALTH_SELFTEST_REPORT"], !p.isEmpty { selftestReportPath = p }
+
+        if selftest {
+            opacity = kDefaultOpacity
+            clickThrough = true
+            muted = kDefaultMuted
+            displayMode = kDefaultDisplayMode
+            hideFromScreenShare = true
+            smartFocus = true
+            autoFitAspect = true
+            lineMode = 0
+            languageMode = 0
+            loginModeActive = false
+            loginSavedDisplayMode = kDefaultDisplayMode
+            loginSavedClickThrough = true
+            loginSavedOpacity = kDefaultOpacity
+            sceneMode = .shortVideo
+            newsRefreshInterval = 0
+            novelLogStyle = false
+            novelProgressMap = [:]
+            selftestSceneFrames = [:]
+            selftestSceneOpacity = [:]
+            selftestSceneDisplayMode = [:]
+        } else {
+            // 三档显示模式兼容迁移：没有 displayMode key 时按旧的 ghost bool 迁移
+            let hadDisplayMode = defaults.object(forKey: "displayMode") != nil
+            let hadGhost = defaults.object(forKey: "ghost") != nil
+            let legacyGhost = hadGhost ? defaults.bool(forKey: "ghost") : kDefaultGhost
+            let migratedDisplayMode = hadDisplayMode ? max(0, min(2, defaults.integer(forKey: "displayMode"))) : (legacyGhost ? 1 : 0)
+            let hadLoginSavedDisplayMode = defaults.object(forKey: "loginSavedDisplayMode") != nil
+            let hadLoginSavedGhost = defaults.object(forKey: "loginSavedGhost") != nil
+            let migratedLoginSavedDisplayMode = hadLoginSavedDisplayMode
+                ? max(0, min(2, defaults.integer(forKey: "loginSavedDisplayMode")))
+                : (hadLoginSavedGhost ? (defaults.bool(forKey: "loginSavedGhost") ? 1 : 0) : kDefaultDisplayMode)
+            defaults.register(defaults: [
+                "opacity": Double(kDefaultOpacity),
+                "clickThrough": true,
+                "muted": kDefaultMuted,
+                "ghost": migratedDisplayMode != 0,
+                "displayMode": migratedDisplayMode,
+                "hideFromScreenShare": true,
+                "smartFocus": true,
+                "autoFitAspect": true,
+                "lineMode": 0,
+                "languageMode": 0,
+                "loginModeActive": false,
+                "loginSavedGhost": migratedLoginSavedDisplayMode != 0,
+                "loginSavedDisplayMode": migratedLoginSavedDisplayMode,
+                "loginSavedClickThrough": true,
+                "loginSavedOpacity": Double(kDefaultOpacity),
+                "sceneMode": 1,
+                "newsRefreshInterval": 0,
+                "novelLogStyle": false
+            ])
+            let stored = CGFloat(defaults.double(forKey: "opacity"))
+            let legacyOpacity = (stored >= 0.05 && stored <= 1.0) ? stored : kDefaultOpacity
+            clickThrough = defaults.bool(forKey: "clickThrough")
+            muted = defaults.bool(forKey: "muted")
+            hideFromScreenShare = defaults.bool(forKey: "hideFromScreenShare")
+            smartFocus = defaults.bool(forKey: "smartFocus")
+            autoFitAspect = defaults.bool(forKey: "autoFitAspect")
+            lineMode = max(0, min(2, defaults.integer(forKey: "lineMode")))
+            languageMode = max(0, min(2, defaults.integer(forKey: "languageMode")))
+            loginModeActive = defaults.bool(forKey: "loginModeActive")
+            loginSavedDisplayMode = max(0, min(2, defaults.integer(forKey: "loginSavedDisplayMode")))
+            loginSavedClickThrough = defaults.bool(forKey: "loginSavedClickThrough")
+            let storedSaved = CGFloat(defaults.double(forKey: "loginSavedOpacity"))
+            loginSavedOpacity = (storedSaved >= 0.05 && storedSaved <= 1.0) ? storedSaved : kDefaultOpacity
+
+            // 场景模式与各场景独立参数记忆
+            let storedSceneRaw = defaults.integer(forKey: "sceneMode")
+            sceneMode = SceneMode(rawValue: storedSceneRaw) ?? .shortVideo
+            let sceneOpacityKey = "sceneOpacity_\(sceneMode.rawValue)"
+            if defaults.object(forKey: sceneOpacityKey) != nil {
+                let sceneStored = CGFloat(defaults.double(forKey: sceneOpacityKey))
+                opacity = (sceneStored >= 0.05 && sceneStored <= 1.0) ? sceneStored : sceneMode.defaultOpacity
+            } else if sceneMode == .shortVideo, defaults.object(forKey: "opacity") != nil {
+                opacity = legacyOpacity
+            } else {
+                opacity = sceneMode.defaultOpacity
+            }
+            let sceneDisplayKey = "sceneDisplayMode_\(sceneMode.rawValue)"
+            if defaults.object(forKey: sceneDisplayKey) != nil {
+                displayMode = max(0, min(2, defaults.integer(forKey: sceneDisplayKey)))
+            } else if sceneMode == .shortVideo, hadDisplayMode {
+                displayMode = migratedDisplayMode
+            } else if sceneMode == .shortVideo, hadGhost {
+                displayMode = legacyGhost ? 1 : 0
+            } else {
+                displayMode = sceneMode.defaultDisplayMode
+            }
+
+            let allowedNews = [0, 60, 180, 300]
+            let storedNews = defaults.integer(forKey: "newsRefreshInterval")
+            newsRefreshInterval = allowedNews.contains(storedNews) ? storedNews : 0
+            novelLogStyle = defaults.bool(forKey: "novelLogStyle")
+            novelProgressMap = [:]
+            if let map = defaults.dictionary(forKey: "novelProgressMap") {
+                for (key, value) in map {
+                    if let number = value as? NSNumber {
+                        novelProgressMap[key] = number.doubleValue
+                    } else if let doubleValue = value as? Double {
+                        novelProgressMap[key] = doubleValue
+                    }
+                }
+            }
+            if loginModeActive {
+                // 上次退出时停在登录模式：启动后仍保持原色 + 可点击 + 不透明，⌥⇧B 才能真正切回摸鱼
+                displayMode = 0
+                clickThrough = false
+                opacity = 1.0
+            }
+        }
+
+        // 线稿颜色「自动（跟随外观）」：监听系统深浅色切换，实时重套魔术布
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(interfaceThemeChanged(_:)),
+            name: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil
+        )
+
+        setupMainMenu()
+        setupWindow()
+        if !selftest { setupStatusItem() }
+        applyClickThrough()
+        applyScreenShareProtection()
+        updateStatusIcon()
+        updateMenuStates()
+
+        registerHotKeys()
+        applyMuted()
+
+        if selftest {
+            runSelfTest()
+        } else {
+            restoreFrame()
+            restoreStateAndLoad()
+            applyAlpha()
+            window.orderFrontRegardless()
+            applyGhost()
+            refreshNewsAutoRefreshTimer()
+        }
+    }
+
+    @objc func interfaceThemeChanged(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.lineMode == 0 else { return }
+            self.applyGhost()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if !selftest {
+            flushSaveFrame()
+            saveFrame()
+            saveState()
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    // 窗口被隐藏后，再次双击 App（Finder 的 reopen 事件）把窗口叫回来。
+    // 状态栏图标在菜单栏放不下时会被系统收进「<<」溢出区，这条是兜底入口。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !window.isVisible { showWindow() }
+        return true
+    }
+
+    // MARK: 主菜单（给弹窗输入框的 ⌘C/⌘V 用）
+
+    func setupMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu(title: L("摸鱼播放器", "LazyScout"))
+        appMenu.addItem(withTitle: L("退出摸鱼播放器", "Quit LazyScout"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let edit = NSMenu(title: L("编辑", "Edit"))
+        edit.addItem(withTitle: L("撤销", "Undo"), action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        edit.addItem(withTitle: L("重做", "Redo"), action: NSSelectorFromString("redo:"), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: L("剪切", "Cut"), action: NSSelectorFromString("cut:"), keyEquivalent: "x")
+        edit.addItem(withTitle: L("复制", "Copy"), action: NSSelectorFromString("copy:"), keyEquivalent: "c")
+        edit.addItem(withTitle: L("粘贴", "Paste"), action: NSSelectorFromString("paste:"), keyEquivalent: "v")
+        edit.addItem(withTitle: L("全选", "Select All"), action: NSSelectorFromString("selectAll:"), keyEquivalent: "a")
+        editItem.submenu = edit
+        NSApp.mainMenu = main
+    }
+
+    // MARK: 语言（自动跟随系统 / 中文 / English）
+
+    func isEnglishUI() -> Bool {
+        if languageMode == 1 { return false }
+        if languageMode == 2 { return true }
+        let preferred = Locale.preferredLanguages.first?.lowercased() ?? "zh"
+        return !preferred.hasPrefix("zh")
+    }
+
+    func L(_ zh: String, _ en: String) -> String {
+        isEnglishUI() ? en : zh
+    }
+
+    func sceneTitle(_ mode: SceneMode) -> String {
+        switch mode {
+        case .shortVideo: return L("短视频", "Short Video")
+        case .video: return L("视频", "Video")
+        case .novel: return L("小说", "Novel")
+        case .news: return L("新闻", "News")
+        }
+    }
+
+    func applyWebLanguage() {
+        let lang = isEnglishUI() ? "en" : "zh"
+        webView?.evaluateJavaScript("window.__stealthSetLang && window.__stealthSetLang('\(lang)')", completionHandler: nil)
+    }
+
+    func setLanguageMode(_ mode: Int) {
+        languageMode = max(0, min(2, mode))
+        if !selftest { defaults.set(languageMode, forKey: "languageMode") }
+        saveState()
+        setupMainMenu()
+        rebuildStatusMenu()
+        window?.title = L("摸鱼播放器", "LazyScout")
+        updateStatusIcon()
+        updateMenuStates()
+        applyWebLanguage()
+        flash(L("界面语言：中文", "Language: English"))
+    }
+
+    // MARK: 窗口
+
+    func defaultFrame(for mode: SceneMode) -> NSRect {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let size = mode.defaultSize
+        let width = min(size.width, max(220, visible.width - 48))
+        let height = min(size.height, max(220, visible.height - 60))
+        return NSRect(x: visible.maxX - width - 24, y: visible.minY + 30, width: width, height: height)
+    }
+
+    func defaultFrame() -> NSRect {
+        defaultFrame(for: sceneMode)
+    }
+
+    func setupWindow() {
+        let frame = defaultFrame()
+        let w = OverlayWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        w.title = L("摸鱼播放器", "LazyScout")
+        w.titleVisibility = .hidden
+        w.titlebarAppearsTransparent = true
+        w.isMovableByWindowBackground = false
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.hasShadow = false
+        w.level = .floating
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        w.hidesOnDeactivate = false
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            w.standardWindowButton(button)?.isHidden = true
+        }
+
+        let content = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        content.wantsLayer = true
+        content.layer?.backgroundColor = NSColor.clear.cgColor
+        content.layer?.cornerRadius = 14
+        content.layer?.masksToBounds = true
+        content.autoresizesSubviews = true
+        w.contentView = content
+        container = content
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = selftest ? .nonPersistent() : .default()
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // 静音开关：页面脚本可能自己改 muted / 自动播放，这里在捕获阶段兜底。
+        let muteScript = WKUserScript(source: """
+        (function () {
+          window.__stealthMuted = true;
+          document.addEventListener('play', function (event) {
+            var el = event.target;
+            if (el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO')) {
+              try { el.muted = !!window.__stealthMuted; } catch (e) {}
+            }
+          }, true);
+        })();
+        """, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        config.userContentController.addUserScript(muteScript)
+
+        // 魔术布（线稿层）：给页面注入 SVG 边缘滤镜，把内容去色成只剩轮廓、背景透明。
+        let ghostScript = WKUserScript(source: """
+        (function () {
+          var styleId = 'stealth-ghost-style';
+          var svgId = 'stealth-ghost-svg';
+          function ensureStyle() {
+            if (document.getElementById(styleId)) return;
+            var style = document.createElement('style');
+            style.id = styleId;
+            style.textContent =
+              'html.stealth-ghost, html.stealth-ghost body { background: transparent !important; background-color: transparent !important; }' +
+              'html.stealth-ghost * { background-color: transparent !important; background-image: none !important; box-shadow: none !important; text-shadow: none !important; }' +
+              'html.stealth-ghost *, html.stealth-ghost *::before, html.stealth-ghost *::after { animation: none !important; transition: none !important; }' +
+              'html.stealth-ghost body { filter: url(#stealth-ghost-filter) !important; -webkit-filter: url(#stealth-ghost-filter) !important; will-change: filter; }' +
+              'html.stealth-dim, html.stealth-dim body { background: transparent !important; background-color: transparent !important; }' +
+              'html.stealth-dim { filter: grayscale(1) contrast(0.85) brightness(0.95) !important; -webkit-filter: grayscale(1) contrast(0.85) brightness(0.95) !important; }' +
+              // 小说纯净模式：透明底、隐藏滚动条、隐藏广告/常见干扰块、去除底色阴影、柔和单色文字
+              'html.stealth-novel, html.stealth-novel body { background: transparent !important; background-color: transparent !important; }' +
+              'html.stealth-novel { scrollbar-width: none !important; -ms-overflow-style: none !important; }' +
+              'html.stealth-novel::-webkit-scrollbar, html.stealth-novel body::-webkit-scrollbar, html.stealth-novel *::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }' +
+              'html.stealth-novel aside, html.stealth-novel nav, html.stealth-novel footer, html.stealth-novel header, html.stealth-novel [class*="ad-"], html.stealth-novel [class*="banner"] { display: none !important; }' +
+              'html.stealth-novel *, html.stealth-novel *::before, html.stealth-novel *::after { background-color: transparent !important; background-image: none !important; box-shadow: none !important; }' +
+              'html.stealth-novel body, html.stealth-novel body * { color: var(--stealth-novel-ink, rgba(22,24,28,0.88)) !important; text-shadow: none !important; }' +
+              // 内置本地小说阅读器（novel.html）保留自己的标题栏、进度条与皮肤配色
+              'html.stealth-novel #dochead { display: flex !important; }' +
+              'html.stealth-novel #progressline { background: var(--faint) !important; }' +
+              'html.stealth-novel #progressfill { background: var(--soft) !important; }' +
+              'html.stealth-novel #scroller, html.stealth-novel #scroller * { color: var(--ink) !important; }' +
+              'html.stealth-novel #statusbar, html.stealth-novel #statusbar * { color: var(--soft) !important; }' +
+              // 新闻隐身模式：透明/极淡底、隐藏滚动条、保留清晰文字，图片/视频压成灰度淡化
+              'html.stealth-news, html.stealth-news body { background: transparent !important; background-color: transparent !important; }' +
+              'html.stealth-news { scrollbar-width: none !important; -ms-overflow-style: none !important; }' +
+              'html.stealth-news::-webkit-scrollbar, html.stealth-news body::-webkit-scrollbar, html.stealth-news *::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }' +
+              'html.stealth-news body, html.stealth-news body * { color: var(--stealth-news-ink, rgba(22,24,28,0.92)) !important; text-shadow: none !important; }' +
+              'html.stealth-news img, html.stealth-news picture, html.stealth-news video, html.stealth-news [role="img"] { filter: grayscale(1) opacity(0.35) contrast(0.85) !important; -webkit-filter: grayscale(1) opacity(0.35) contrast(0.85) !important; }' +
+              // 线稿画布边缘羽化：四周 5px 渐隐遮罩，消融卷积在画布边界产生的 1px 细框线
+              '.stealth-ghost-video-canvas { -webkit-mask-image: linear-gradient(to right, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%), linear-gradient(to bottom, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%) !important; -webkit-mask-composite: source-in !important; mask-image: linear-gradient(to right, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%), linear-gradient(to bottom, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%) !important; mask-composite: intersect !important; }';
+            (document.head || document.documentElement).appendChild(style);
+          }
+          function ensureSvg(rgb) {
+            var existing = document.getElementById(svgId);
+            if (existing) {
+              if (window.__stealthGhostRgb === rgb) return;
+              existing.remove();
+            }
+            window.__stealthGhostRgb = rgb;
+            var ns = 'http://www.w3.org/2000/svg';
+            var svg = document.createElementNS(ns, 'svg');
+            svg.setAttribute('id', svgId);
+            svg.setAttribute('width', '0');
+            svg.setAttribute('height', '0');
+            svg.setAttribute('aria-hidden', 'true');
+            svg.style.position = 'absolute';
+            var defs = document.createElementNS(ns, 'defs');
+            var filter = document.createElementNS(ns, 'filter');
+            filter.setAttribute('id', 'stealth-ghost-filter');
+            filter.setAttribute('x', '-5%');
+            filter.setAttribute('y', '-5%');
+            filter.setAttribute('width', '110%');
+            filter.setAttribute('height', '110%');
+            filter.setAttribute('color-interpolation-filters', 'sRGB');
+            var c = Number(rgb).toFixed(3);
+            filter.innerHTML =
+              '<feColorMatrix type="matrix" values="0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0 0 0 1 0" result="gray"/>' +
+              '<feConvolveMatrix in="gray" order="3" kernelMatrix="-1 -1 -1 -1 8 -1 -1 -1 -1" divisor="1" bias="0" targetX="1" targetY="1" edgeMode="duplicate" preserveAlpha="true" result="edges"/>' +
+              '<feColorMatrix in="edges" type="matrix" values="0 0 0 0 ' + c + '  0 0 0 0 ' + c + '  0 0 0 0 ' + c + '  2.4 2.4 2.4 0 0"/>';
+            defs.appendChild(filter);
+            svg.appendChild(defs);
+            document.documentElement.appendChild(svg);
+          }
+          // 视频单独处理：画布挂在 html 下、body 滤镜之外，避免每一帧把整页 SVG 滤镜重算一遍。
+          var ghostVideoOn = false;
+          var ghostVideoTimer = null;
+          var ghostDrawQueued = false;
+          var ghostRafId = 0;
+          var ghostLineColor = 0.07;
+          var ghostVideoCache = [];
+          var ghostShadowVideos = [];
+          var ghostRefreshTick = 0;
+          var ghostLastShallowCount = -1;
+          var ghostDirty = false;
+          var ghostObserver = null;
+          var ghostPollInterval = 600;
+          function ghostCollect(scopeDoc, out, depth) {
+            // 只扫本帧文档（含 open shadow root）：跨进程 iframe 的脚本会自己注入、各自处理。
+            if (depth > 8) return;
+            try {
+              var vs = scopeDoc.querySelectorAll('video');
+              for (var i = 0; i < vs.length; i++) {
+                if (out.indexOf(vs[i]) === -1) out.push(vs[i]);
+              }
+              if (depth >= 8) return;
+              var all = scopeDoc.querySelectorAll('*');
+              for (var k = 0; k < all.length; k++) {
+                if (all[k].shadowRoot) ghostCollect(all[k].shadowRoot, out, depth + 1);
+              }
+            } catch (e) {}
+          }
+          function ghostCollectShallow(out) {
+            try {
+              var vs = document.querySelectorAll('video');
+              for (var i = 0; i < vs.length; i++) out.push(vs[i]);
+            } catch (e) {}
+          }
+          function ghostRestoreVideo(v) {
+            try {
+              v.__ghostPending = false;
+              if (v.__ghostSaved) {
+                v.style.removeProperty('opacity');
+                if (v.__ghostSaved.opacity) v.style.setProperty('opacity', v.__ghostSaved.opacity, v.__ghostSaved.priority);
+                delete v.__ghostSaved;
+              }
+            } catch (e) {}
+          }
+          function ghostRemoveCanvas(c) {
+            try {
+              var owner = c.__ghostVideo;
+              if (c.parentNode) c.parentNode.removeChild(c);
+              if (owner) {
+                if (owner.__ghostCanvas === c) {
+                  delete owner.__ghostCanvas;
+                  ghostRestoreVideo(owner);
+                }
+              }
+            } catch (e) {}
+          }
+          function ghostStartObserver() {
+            if (ghostObserver || typeof MutationObserver === 'undefined') return;
+            try {
+              ghostObserver = new MutationObserver(function () { ghostDirty = true; });
+              var root = document.documentElement || document;
+              if (root) ghostObserver.observe(root, { childList: true, subtree: true });
+            } catch (e) { ghostObserver = null; }
+          }
+          function ghostStopObserver() {
+            if (ghostObserver) {
+              try { ghostObserver.disconnect(); } catch (e) {}
+              ghostObserver = null;
+            }
+          }
+          // 视频帧用 2D canvas 画出来（跨域流也能画，不会因 WebGL 纹理同源限制失败），
+          // 再给画布单独套 SVG 滤镜；画布挂在 body 之外，所以每帧只过滤视频区域，不再重算整页。
+          function ghostRender(c, v) {
+            try {
+              if (!v.videoWidth || v.readyState < 2) return false;
+              var g = c.getContext('2d');
+              if (!g) return false;
+              g.clearRect(0, 0, c.width, c.height);
+              // 四周超铺 1px 并配合外圈 5px 羽化遮罩，杜绝黑边和 1px 矩形框线
+              g.drawImage(v, -1, -1, c.width + 2, c.height + 2);
+              return true;
+            } catch (e) { return false; }
+          }
+          function ghostScheduleDraw() {
+            if (ghostDrawQueued || !ghostVideoOn) return;
+            ghostDrawQueued = true;
+            try {
+              requestAnimationFrame(function () {
+                ghostDrawQueued = false;
+                if (ghostVideoOn) ghostDrawVideos();
+              });
+            } catch (e) { ghostDrawQueued = false; }
+          }
+          function ghostRefreshCache() {
+            ghostRefreshTick++;
+            var shallow = [];
+            ghostCollectShallow(shallow);
+            var els = shallow;
+            var needDeep = ghostRefreshTick === 1 || (ghostRefreshTick % 5 === 0) || ghostDirty || shallow.length !== ghostLastShallowCount;
+            if (needDeep) {
+              ghostDirty = false;
+              ghostLastShallowCount = shallow.length;
+              var deep = [];
+              ghostCollect(document, deep, 0);
+              els = deep;
+              ghostShadowVideos = [];
+              for (var d = 0; d < deep.length; d++) {
+                if (shallow.indexOf(deep[d]) === -1) ghostShadowVideos.push(deep[d]);
+              }
+            } else if (ghostShadowVideos.length) {
+              els = shallow.slice();
+              var keptShadow = [];
+              for (var s = 0; s < ghostShadowVideos.length; s++) {
+                var sv = ghostShadowVideos[s];
+                if (sv && sv.isConnected) {
+                  keptShadow.push(sv);
+                  if (els.indexOf(sv) === -1) els.push(sv);
+                }
+              }
+              ghostShadowVideos = keptShadow;
+            }
+            var list = [];
+            var liveCanvases = [];
+            for (var i = 0; i < els.length; i++) {
+              var v = els[i];
+              if (!v || !v.isConnected) continue;
+              var r = v.getBoundingClientRect();
+              list.push({ v: v, x: r.left, y: r.top, w: r.width, h: r.height });
+              if (v.__ghostCanvas) liveCanvases.push(v.__ghostCanvas);
+            }
+            ghostVideoCache = list;
+            // 清理孤儿画布：不在当前存活视频集合中，或所属 video 已脱离文档。
+            try {
+              var canvases = document.querySelectorAll('.stealth-ghost-video-canvas');
+              for (var ci = 0; ci < canvases.length; ci++) {
+                var canvas = canvases[ci];
+                var owner = canvas.__ghostVideo;
+                if (!owner || !owner.isConnected || liveCanvases.indexOf(canvas) === -1 || owner.__ghostCanvas !== canvas) {
+                  ghostRemoveCanvas(canvas);
+                }
+              }
+            } catch (e) {}
+          }
+          function ghostDrawVideos() {
+            if (!ghostVideoOn) return;
+            var list = ghostVideoCache;
+            for (var i = 0; i < list.length; i++) {
+              var item = list[i], v = item.v;
+              try {
+                if (!v || !v.isConnected) continue;
+                var c = v.__ghostCanvas;
+                if (!c || !c.isConnected) {
+                  if (c && c.parentNode) c.parentNode.removeChild(c);
+                  c = document.createElement('canvas');
+                  c.className = 'stealth-ghost-video-canvas';
+                  c.style.position = 'fixed';
+                  c.style.pointerEvents = 'none';
+                  c.style.zIndex = '2147483646';
+                  c.style.filter = 'url(#stealth-ghost-filter)';
+                  c.style.webkitMaskImage = 'linear-gradient(to right, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%), linear-gradient(to bottom, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%)';
+                  c.style.webkitMaskComposite = 'source-in';
+                  c.style.maskImage = c.style.webkitMaskImage;
+                  c.style.maskComposite = 'intersect';
+                  c.style.display = 'none';
+                  c.__ghostVideo = v;
+                  document.documentElement.appendChild(c);
+                  v.__ghostCanvas = c;
+                }
+                if (c.__ghostVideo !== v) c.__ghostVideo = v;
+                if (item.w < 2 || item.h < 2 || item.x > window.innerWidth || item.y > window.innerHeight || item.x + item.w < 0 || item.y + item.h < 0) {
+                  c.style.display = 'none';
+                  continue;
+                }
+                c.style.left = item.x + 'px';
+                c.style.top = item.y + 'px';
+                c.style.width = item.w + 'px';
+                c.style.height = item.h + 'px';
+                var dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+                var cw = Math.max(2, Math.min(1024, Math.round(item.w * dpr)));
+                var ch = Math.max(2, Math.round(cw * (item.h / item.w)));
+                if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
+                if (!ghostRender(c, v)) {
+                  // WebGL 不可用或帧还没好：藏起画布，恢复原视频（仍会被 body 滤镜处理，只是慢一点）。
+                  c.style.display = 'none';
+                  ghostRestoreVideo(v);
+                  continue;
+                }
+                if (!v.__ghostSaved) {
+                  v.__ghostSaved = { opacity: v.style.getPropertyValue('opacity'), priority: v.style.getPropertyPriority('opacity') };
+                  // 用 0.002 而非 0：肉眼完全不可见，但避免 WebKit 将 video 判定为不可见而节流/锁死视频帧解码与回调
+                  v.style.setProperty('opacity', '0.002', 'important');
+                }
+                v.__ghostLastTime = v.currentTime;
+                v.__ghostFrameDirty = false;
+                c.style.display = 'block';
+                if (v.requestVideoFrameCallback && !v.__ghostPending) {
+                  v.__ghostPending = true;
+                  try {
+                    v.requestVideoFrameCallback(function () {
+                      v.__ghostPending = false;
+                      v.__ghostFrameDirty = true;
+                      ghostScheduleDraw();
+                    });
+                  } catch (e) { v.__ghostPending = false; }
+                }
+              } catch (e) {}
+            }
+          }
+          function ghostRafLoop() {
+            ghostRafId = 0;
+            if (!ghostVideoOn) return;
+            var list = ghostVideoCache;
+            for (var i = 0; i < list.length; i++) {
+              var item = list[i], v = item.v;
+              if (!v || !v.isConnected) continue;
+              if (v.paused || v.ended || v.readyState < 2 || !v.videoWidth) continue;
+              var c = v.__ghostCanvas;
+              if (!c || c.style.display === 'none') continue;
+              // 只要视频在播放且时间推进（或收到帧回调），立刻按屏幕刷新率重绘，彻底避免 600ms 轮询导致的锁帧/卡成 PPT
+              if (v.__ghostFrameDirty || v.currentTime !== v.__ghostLastTime) {
+                v.__ghostFrameDirty = false;
+                v.__ghostLastTime = v.currentTime;
+                ghostRender(c, v);
+              }
+            }
+            ghostRafId = requestAnimationFrame(ghostRafLoop);
+          }
+          function ghostStartVideos() {
+            if (ghostVideoOn) return;
+            ghostVideoOn = true;
+            ghostRefreshTick = 0;
+            ghostLastShallowCount = -1;
+            ghostDirty = true;
+            ghostStartObserver();
+            ghostRefreshCache();
+            ghostDrawVideos();
+            if (!ghostRafId) {
+              try { ghostRafId = requestAnimationFrame(ghostRafLoop); } catch (e) { ghostRafId = 0; }
+            }
+            ghostVideoTimer = setInterval(function () {
+              if (!ghostVideoOn) return;
+              ghostRefreshCache();
+              ghostDrawVideos();
+            }, ghostPollInterval);
+          }
+          function ghostStopVideos() {
+            ghostVideoOn = false;
+            ghostDrawQueued = false;
+            if (ghostRafId) { try { cancelAnimationFrame(ghostRafId); } catch (e) {} ghostRafId = 0; }
+            if (ghostVideoTimer !== null) { clearInterval(ghostVideoTimer); ghostVideoTimer = null; }
+            ghostStopObserver();
+            ghostRefreshCache();
+            var list = ghostVideoCache;
+            ghostVideoCache = [];
+            for (var i = 0; i < list.length; i++) {
+              var v = list[i].v;
+              try {
+                ghostRestoreVideo(v);
+                if (v.__ghostCanvas && v.__ghostCanvas.parentNode) v.__ghostCanvas.parentNode.removeChild(v.__ghostCanvas);
+                delete v.__ghostCanvas;
+              } catch (e) {}
+            }
+            // 额外彻底清理所有残留画布（含孤儿/已脱离文档的残留）
+            try {
+              document.querySelectorAll('.stealth-ghost-video-canvas').forEach(function (c) { ghostRemoveCanvas(c); });
+            } catch (e) {}
+            ghostShadowVideos = [];
+          }
+          window.__stealthGhost = function (modeArg, rgb, sceneArg) {
+            try {
+              var mode = (modeArg === true) ? 1 : (modeArg === false || modeArg === null || modeArg === undefined) ? 0 : Number(modeArg);
+              if (!isFinite(mode)) mode = mode ? 1 : 0;
+              mode = Math.round(mode);
+              if (mode < 0 || mode > 2) mode = mode ? 1 : 0;
+              window.__stealthGhostMode = mode;
+              var value = (typeof rgb === 'number' && isFinite(rgb)) ? rgb : 0.07;
+              ghostLineColor = value;
+              // 向下兼容：只传 2 个参数时 scene 默认为 1（短视频）
+              var scene = 1;
+              if (typeof sceneArg === 'number' && isFinite(sceneArg)) {
+                scene = Math.round(sceneArg);
+              } else if (typeof sceneArg === 'string' && sceneArg !== '' && isFinite(Number(sceneArg))) {
+                scene = Math.round(Number(sceneArg));
+              }
+              if (scene < 1 || scene > 4) scene = 1;
+              window.__stealthGhostScene = scene;
+              ensureStyle();
+              var root = document.documentElement;
+              // 根据线稿颜色（深色线条/浅色底 vs 浅色线条/深色底）选择柔和单色文字
+              var novelInk = value < 0.5 ? 'rgba(22,24,28,0.88)' : 'rgba(240,242,246,0.88)';
+              var newsInk = value < 0.5 ? 'rgba(22,24,28,0.92)' : 'rgba(240,242,246,0.92)';
+              try {
+                root.style.setProperty('--stealth-novel-ink', novelInk);
+                root.style.setProperty('--stealth-news-ink', newsInk);
+              } catch (e) {}
+              if (mode === 1) {
+                ensureSvg(value);
+                root.classList.remove('stealth-dim');
+                root.classList.toggle('stealth-ghost', true);
+                ghostStartVideos();
+              } else if (mode === 2) {
+                root.classList.remove('stealth-ghost');
+                root.classList.toggle('stealth-dim', true);
+                ghostStopVideos();
+              } else {
+                root.classList.remove('stealth-ghost');
+                root.classList.remove('stealth-dim');
+                ghostStopVideos();
+              }
+              var lineArt = root.classList.contains('stealth-ghost');
+              root.classList.toggle('stealth-novel', scene === 3 && !lineArt);
+              root.classList.toggle('stealth-news', scene === 4 && !lineArt);
+              return root.classList.contains('stealth-ghost') || root.classList.contains('stealth-dim');
+            } catch (e) {
+              return 'error:' + e;
+            }
+          };
+          try {
+            var postReady = function () {
+              try { window.webkit.messageHandlers.ghostFrame.postMessage('ready'); } catch (e) {}
+            };
+            postReady();
+            document.addEventListener('DOMContentLoaded', postReady);
+            window.addEventListener('load', postReady);
+          } catch (e) {}
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        config.userContentController.addUserScript(ghostScript)
+
+        // 智能聚焦：无损抓取页面核心内容（视频 / 正文），通过属性 + 作用域 CSS 铺满窗口，不破坏 DOM 结构。
+        let focusScript = WKUserScript(source: #"""
+        (function () {
+          if (window.__stealthFocus && window.__stealthFocus.__installed) return;
+          var STYLE_ID = 'stealth-focus-style';
+          var desiredOn = false;
+          var desiredScene = 1;
+          var active = false;
+          var timer = null;
+          var styleRoots = [];
+          var marked = [];
+          var videoTarget = null;
+          var articleTarget = null;
+          var boundVideo = null;
+          var boundMetaHandler = null;
+          var boundResizeHandler = null;
+          var lastVideoRatio = -1;
+          var lastArticleChars = -1;
+          var articleTick = 0;
+          var SCAN_INTERVAL = 900;
+
+          var CSS_TEXT =
+            'html.stealth-focus-video, html.stealth-focus-video body { background: transparent !important; background-color: transparent !important; }' +
+            'html.stealth-focus-video body *:not([data-stealth-focus-keep]):not([data-stealth-focus-target]):not([data-stealth-focus-target] *) { visibility: hidden !important; pointer-events: none !important; }' +
+            'html.stealth-focus-video [data-stealth-focus-target="video"] { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; margin: 0 !important; padding: 0 !important; z-index: 2147483640 !important; object-fit: contain !important; background: transparent !important; visibility: visible !important; }' +
+            'html.stealth-focus-article, html.stealth-focus-article body { background: transparent !important; background-color: transparent !important; }' +
+            'html.stealth-focus-article body *:not([data-stealth-focus-keep]):not([data-stealth-focus-target]):not([data-stealth-focus-target] *) { display: none !important; }' +
+            'html.stealth-focus-article [data-stealth-focus-keep] { width: 100% !important; max-width: 100% !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important; float: none !important; position: static !important; height: auto !important; max-height: none !important; overflow: visible !important; }' +
+            'html.stealth-focus-article [data-stealth-focus-target="article"] { display: block !important; width: 100% !important; max-width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; margin: 0 !important; padding: 28px 20px 32px !important; line-height: 1.75 !important; height: auto !important; max-height: none !important; overflow: visible !important; float: none !important; position: static !important; }';
+
+          function ensureStyle(root) {
+            try {
+              var container = null;
+              if (root === document) {
+                container = document.head || document.documentElement;
+              } else if (root && root.appendChild) {
+                container = root;
+              }
+              if (!container || !container.querySelector) return;
+              var existing = container.querySelector('#' + STYLE_ID);
+              if (!existing) {
+                var style = document.createElement('style');
+                style.id = STYLE_ID;
+                style.textContent = CSS_TEXT;
+                container.appendChild(style);
+              }
+              if (styleRoots.indexOf(container) === -1) styleRoots.push(container);
+            } catch (e) {}
+          }
+
+          function removeStyles() {
+            for (var i = 0; i < styleRoots.length; i++) {
+              try {
+                var container = styleRoots[i];
+                var style = container.querySelector ? container.querySelector('#' + STYLE_ID) : null;
+                if (style && style.parentNode) style.parentNode.removeChild(style);
+              } catch (e) {}
+            }
+            styleRoots = [];
+          }
+
+          function rootOf(el) {
+            try {
+              if (el && el.getRootNode) {
+                var r = el.getRootNode();
+                if (r && r !== document && r.nodeType === 11) return r;
+              }
+            } catch (e) {}
+            return document;
+          }
+
+          function clearRootClasses() {
+            try { document.documentElement.classList.remove('stealth-focus-video'); } catch (e) {}
+            try { document.documentElement.classList.remove('stealth-focus-article'); } catch (e) {}
+          }
+
+          function clearMarks() {
+            for (var i = 0; i < marked.length; i++) {
+              try {
+                var el = marked[i];
+                if (!el) continue;
+                el.removeAttribute('data-stealth-focus-keep');
+                el.removeAttribute('data-stealth-focus-target');
+              } catch (e) {}
+            }
+            marked = [];
+            try {
+              var leftovers = document.querySelectorAll('[data-stealth-focus-keep], [data-stealth-focus-target]');
+              for (var j = 0; j < leftovers.length; j++) {
+                leftovers[j].removeAttribute('data-stealth-focus-keep');
+                leftovers[j].removeAttribute('data-stealth-focus-target');
+              }
+            } catch (e) {}
+            videoTarget = null;
+            articleTarget = null;
+          }
+
+          function markTarget(el, kind) {
+            try {
+              el.setAttribute('data-stealth-focus-target', kind);
+              marked.push(el);
+              var cur = el;
+              var guard = 0;
+              while (guard < 500) {
+                guard++;
+                var parent = cur.parentElement;
+                if (!parent) {
+                  var root = cur.getRootNode ? cur.getRootNode() : null;
+                  if (root && root.host) parent = root.host;
+                  else break;
+                }
+                if (!parent) break;
+                try {
+                  parent.setAttribute('data-stealth-focus-keep', '1');
+                  marked.push(parent);
+                } catch (e) {}
+                if (parent === document.body) break;
+                if (parent === document.documentElement) break;
+                cur = parent;
+              }
+            } catch (e) {}
+          }
+
+          function postMessageSafe(payload) {
+            try {
+              if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.smartFocus) {
+                window.webkit.messageHandlers.smartFocus.postMessage(payload);
+              }
+            } catch (e) {}
+          }
+
+          function visibleArea(v) {
+            try {
+              if (!v || !v.getBoundingClientRect) return 0;
+              var r = v.getBoundingClientRect();
+              if (!r || r.width <= 1 || r.height <= 1) return 0;
+              var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+              var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+              var x1 = Math.max(0, r.left);
+              var y1 = Math.max(0, r.top);
+              var x2 = Math.min(vw, r.right);
+              var y2 = Math.min(vh, r.bottom);
+              if (x2 <= x1 || y2 <= y1) return 0;
+              return (x2 - x1) * (y2 - y1);
+            } catch (e) { return 0; }
+          }
+
+          function videoScore(v) {
+            if (!v) return -1;
+            var score = 0;
+            try {
+              if (!v.paused && !v.ended) score += 100000;
+              score += visibleArea(v);
+              if (v.videoWidth > 0) score += 1000;
+            } catch (e) {}
+            return score;
+          }
+
+          function collectVideos(scope, out, depth) {
+            if (!scope || depth > 8 || !scope.querySelectorAll) return;
+            try {
+              var vs = scope.querySelectorAll('video');
+              for (var i = 0; i < vs.length; i++) {
+                if (out.indexOf(vs[i]) === -1) out.push(vs[i]);
+              }
+              var all = scope.querySelectorAll('*');
+              for (var k = 0; k < all.length; k++) {
+                var el = all[k];
+                if (el && el.shadowRoot) collectVideos(el.shadowRoot, out, depth + 1);
+              }
+            } catch (e) {}
+          }
+
+          function hostnameHas(host, suffix) {
+            return host === suffix || (host.length > suffix.length && host.slice(-(suffix.length + 1)) === '.' + suffix);
+          }
+
+          function siteVideoSelectors() {
+            var host = '';
+            try { host = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : ''; } catch (e) {}
+            if (!host) return [];
+            if (hostnameHas(host, 'douyin.com')) return ['[data-e2e="feed-active-video"] video', '.xgplayer video', 'xg-video-container video'];
+            if (hostnameHas(host, 'bilibili.com')) return ['.bpx-player-video-wrap video', '#bilibili-player video', '.bilibili-player-video video'];
+            if (hostnameHas(host, 'youtube.com') || hostnameHas(host, 'youtu.be')) return ['video.html5-main-video', '#movie_player video'];
+            if (hostnameHas(host, 'xiaohongshu.com')) return ['.player-container video', 'xg-video-container video'];
+            if (hostnameHas(host, 'weibo.com')) return ['.wbpv-tech video', '.wbpv-tech', 'video'];
+            return [];
+          }
+
+          function collectBySelectors(selectors) {
+            var out = [];
+            for (var i = 0; i < selectors.length; i++) {
+              var nodes;
+              try { nodes = document.querySelectorAll(selectors[i]); } catch (e) { continue; }
+              for (var j = 0; j < nodes.length; j++) {
+                var node = nodes[j];
+                if (!node) continue;
+                if (node.tagName && node.tagName.toLowerCase() === 'video') {
+                  if (out.indexOf(node) === -1) out.push(node);
+                } else if (node.querySelectorAll) {
+                  try {
+                    var inner = node.querySelectorAll('video');
+                    for (var k = 0; k < inner.length; k++) {
+                      if (out.indexOf(inner[k]) === -1) out.push(inner[k]);
+                    }
+                  } catch (e) {}
+                }
+              }
+            }
+            return out;
+          }
+
+          function pickBestVideo(candidates) {
+            var best = null;
+            var bestScore = -1;
+            for (var i = 0; i < candidates.length; i++) {
+              var v = candidates[i];
+              if (!v || !v.isConnected) continue;
+              // 仅在视频真正解码出有效画面后才启用全屏聚焦，避免还没点播放/还没登录时把播放按钮或提示挡住
+              if (!(v.videoWidth >= 64 && v.videoHeight >= 64 && v.readyState >= 2)) continue;
+              var score = videoScore(v);
+              if (score > bestScore) {
+                bestScore = score;
+                best = v;
+              }
+            }
+            if (best && bestScore > 0) return best;
+            return null;
+          }
+
+          function findMainVideo() {
+            var siteBest = pickBestVideo(collectBySelectors(siteVideoSelectors()));
+            if (siteBest) return siteBest;
+            var all = [];
+            collectVideos(document, all, 0);
+            return pickBestVideo(all);
+          }
+
+          function unbindVideoListeners() {
+            if (boundVideo) {
+              try {
+                if (boundMetaHandler) boundVideo.removeEventListener('loadedmetadata', boundMetaHandler);
+                if (boundResizeHandler) boundVideo.removeEventListener('resize', boundResizeHandler);
+              } catch (e) {}
+            }
+            boundVideo = null;
+            boundMetaHandler = null;
+            boundResizeHandler = null;
+          }
+
+          function reportVideo(v) {
+            if (!v) return;
+            try {
+              var w = Number(v.videoWidth || 0);
+              var h = Number(v.videoHeight || 0);
+              if (!(w >= 64) || !(h >= 64)) return;
+              var ratio = w / h;
+              if (!isFinite(ratio) || ratio <= 0) return;
+              if (lastVideoRatio > 0 && Math.abs(ratio - lastVideoRatio) < 0.03) return;
+              lastVideoRatio = ratio;
+              postMessageSafe({ kind: 'video', width: Math.round(w), height: Math.round(h), aspect: ratio });
+            } catch (e) {}
+          }
+
+          function bindVideoEvents(v) {
+            if (boundVideo === v) return;
+            unbindVideoListeners();
+            boundVideo = v;
+            lastVideoRatio = -1;
+            boundMetaHandler = function () { reportVideo(v); };
+            boundResizeHandler = function () { reportVideo(v); };
+            try {
+              v.addEventListener('loadedmetadata', boundMetaHandler);
+              v.addEventListener('resize', boundResizeHandler);
+            } catch (e) {}
+            reportVideo(v);
+          }
+
+          function plainTextOf(el) {
+            try {
+              return String(el.textContent || '').replace(/\s+/g, '');
+            } catch (e) { return ''; }
+          }
+
+          function statsOf(el) {
+            if (!el || !el.textContent) return null;
+            try {
+              if (el.closest && el.closest('nav, aside, footer, header, form')) return null;
+            } catch (e) {}
+            var text = plainTextOf(el);
+            var textLen = text.length;
+            if (textLen < 120) return null;
+            var linkLen = 0;
+            try {
+              var links = el.querySelectorAll('a');
+              for (var i = 0; i < links.length; i++) {
+                linkLen += plainTextOf(links[i]).length;
+              }
+            } catch (e) {}
+            if (linkLen > textLen) linkLen = textLen;
+            var density = textLen > 0 ? linkLen / textLen : 1;
+            if (density > 0.45) return null;
+            var area = 0;
+            try {
+              var rect = el.getBoundingClientRect();
+              area = Math.max(0, rect.width) * Math.max(0, rect.height);
+            } catch (e) {}
+            return { el: el, textLen: textLen, density: density, score: textLen * (1 - density), area: area };
+          }
+
+          var ARTICLE_SELECTORS = ['article', 'main', '[role="main"]', '#chaptercontent', '.read-content', '.chapter-content', '.rich_media_content', '.Post-RichText', '.article-content', '.entry-content', '.markdown-body', '#article-content'];
+
+          function findPriorityArticle() {
+            for (var i = 0; i < ARTICLE_SELECTORS.length; i++) {
+              var nodes;
+              try { nodes = document.querySelectorAll(ARTICLE_SELECTORS[i]); } catch (e) { continue; }
+              var best = null;
+              for (var j = 0; j < nodes.length; j++) {
+                var st = statsOf(nodes[j]);
+                if (!st) continue;
+                if (!best || st.score > best.score) best = st;
+              }
+              if (best) return best;
+            }
+            return null;
+          }
+
+          function findReadabilityArticle() {
+            var nodes;
+            try { nodes = document.querySelectorAll('div, section, article, main'); } catch (e) { return null; }
+            var list = [];
+            for (var i = 0; i < nodes.length; i++) {
+              var el = nodes[i];
+              if (!el || el === document.body || el === document.documentElement) continue;
+              var st = statsOf(el);
+              if (st) list.push(st);
+            }
+            if (!list.length) return null;
+            var best = null;
+            for (var k = 0; k < list.length; k++) {
+              var c = list[k];
+              if (!best || c.score > best.score || (Math.abs(c.score - best.score) < 0.001 && c.area < best.area)) best = c;
+            }
+            if (!best) return null;
+            var current = best;
+            var guard = 0;
+            while (guard < 12) {
+              guard++;
+              var next = null;
+              for (var m = 0; m < list.length; m++) {
+                var child = list[m];
+                if (child === current) continue;
+                if (!current.el.contains(child.el)) continue;
+                if (child.textLen < current.textLen * 0.75) continue;
+                if (child.area <= 0) continue;
+                if (child.area >= current.area * 0.98) continue;
+                if (!next || child.area < next.area || (child.area === next.area && child.score > next.score)) next = child;
+              }
+              if (!next) break;
+              current = next;
+            }
+            return current;
+          }
+
+          function findMainArticle() {
+            return findPriorityArticle() || findReadabilityArticle();
+          }
+
+          function applyArticleFocus(forceScan) {
+            if (!document.documentElement) return false;
+            var a = articleTarget;
+            var connected = false;
+            try { connected = !!(a && a.isConnected); } catch (e) { connected = false; }
+            if (!connected || forceScan) {
+              var found = findMainArticle();
+              if (!found) {
+                if (articleTarget && !connected) {
+                  clearMarks();
+                  clearRootClasses();
+                }
+                return false;
+              }
+              a = found.el;
+            }
+            if (!a) return false;
+            if (a !== articleTarget) {
+              unbindVideoListeners();
+              lastVideoRatio = -1;
+              clearMarks();
+              clearRootClasses();
+              markTarget(a, 'article');
+              articleTarget = a;
+              videoTarget = null;
+              lastArticleChars = -1;
+            } else if (!a.hasAttribute('data-stealth-focus-target')) {
+              clearMarks();
+              clearRootClasses();
+              markTarget(a, 'article');
+              articleTarget = a;
+            }
+            ensureStyle(document);
+            var r = rootOf(a);
+            if (r !== document) ensureStyle(r);
+            try {
+              document.documentElement.classList.remove('stealth-focus-video');
+              document.documentElement.classList.add('stealth-focus-article');
+            } catch (e) {}
+            var textLen = plainTextOf(a).length;
+            if (textLen !== lastArticleChars) {
+              lastArticleChars = textLen;
+              postMessageSafe({ kind: 'article', chars: textLen });
+            }
+            return true;
+          }
+
+          function applyActive() {
+            if (!active) return false;
+            if (!document.documentElement) return false;
+            if (desiredScene === 1 || desiredScene === 2) {
+              var v = findMainVideo();
+              if (!v) {
+                if (videoTarget) {
+                  unbindVideoListeners();
+                  clearMarks();
+                  clearRootClasses();
+                  lastVideoRatio = -1;
+                }
+                return false;
+              }
+              var changed = (v !== videoTarget);
+              if (changed) {
+                unbindVideoListeners();
+                clearMarks();
+                clearRootClasses();
+                markTarget(v, 'video');
+                videoTarget = v;
+                articleTarget = null;
+                bindVideoEvents(v);
+              } else if (!v.hasAttribute('data-stealth-focus-target')) {
+                clearMarks();
+                clearRootClasses();
+                markTarget(v, 'video');
+                videoTarget = v;
+                bindVideoEvents(v);
+              }
+              ensureStyle(document);
+              var root = rootOf(v);
+              if (root !== document) ensureStyle(root);
+              try {
+                document.documentElement.classList.remove('stealth-focus-article');
+                document.documentElement.classList.add('stealth-focus-video');
+              } catch (e) {}
+              reportVideo(v);
+              return true;
+            }
+            if (desiredScene === 3 || desiredScene === 4) {
+              articleTick++;
+              var force = (articleTick % 5 === 1);
+              return applyArticleFocus(force);
+            }
+            cleanup();
+            return false;
+          }
+
+          function stopTimer() {
+            if (timer !== null) {
+              try { clearInterval(timer); } catch (e) {}
+              timer = null;
+            }
+          }
+
+          function startTimer() {
+            if (timer !== null) return;
+            timer = setInterval(tick, SCAN_INTERVAL);
+          }
+
+          function tick() {
+            if (!active) {
+              stopTimer();
+              return;
+            }
+            try {
+              if (document.visibilityState === 'hidden') return;
+            } catch (e) {}
+            applyActive();
+          }
+
+          function cleanup() {
+            stopTimer();
+            unbindVideoListeners();
+            clearMarks();
+            clearRootClasses();
+            removeStyles();
+            lastVideoRatio = -1;
+            lastArticleChars = -1;
+            articleTick = 0;
+          }
+
+          function isBuiltInNovel() {
+            try {
+              if (typeof window.__stealthNovelLoad === 'function') return true;
+              var href = String((window.location && window.location.href) || '');
+              if (/novel\.html(?:[?#]|$)/i.test(href)) return true;
+            } catch (e) {}
+            return false;
+          }
+
+          function syncDesired() {
+            if (!active || !desiredOn) return;
+            ensureStyle(document);
+            applyActive();
+            startTimer();
+          }
+
+          window.__stealthFocus = function (onArg, sceneArg) {
+            try {
+              var wantOn = false;
+              if (onArg === true || onArg === 1 || onArg === '1' || onArg === 'true') wantOn = true;
+              else if (typeof onArg === 'number' && onArg !== 0) wantOn = true;
+              else if (onArg === false || onArg === 0 || onArg === '0' || onArg === 'false' || onArg === null || onArg === undefined) wantOn = false;
+              else wantOn = !!onArg;
+              var scene = 1;
+              if (typeof sceneArg === 'number' && isFinite(sceneArg)) scene = Math.round(sceneArg);
+              else if (typeof sceneArg === 'string' && sceneArg !== '' && isFinite(Number(sceneArg))) scene = Math.round(Number(sceneArg));
+              if (scene < 1 || scene > 4) scene = 1;
+              desiredScene = scene;
+              if (!wantOn) {
+                desiredOn = false;
+                active = false;
+                cleanup();
+                return false;
+              }
+              if (isBuiltInNovel()) {
+                desiredOn = false;
+                active = false;
+                cleanup();
+                return false;
+              }
+              desiredOn = true;
+              active = true;
+              ensureStyle(document);
+              applyActive();
+              startTimer();
+              return true;
+            } catch (e) {
+              return false;
+            }
+          };
+          window.__stealthFocus.__installed = true;
+          window.__stealthFocusState = function () {
+            return { on: desiredOn, scene: desiredScene, active: active };
+          };
+          try {
+            document.addEventListener('DOMContentLoaded', syncDesired);
+            window.addEventListener('load', syncDesired);
+          } catch (e) {}
+        })();
+        """#, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        config.userContentController.addUserScript(focusScript)
+        config.userContentController.add(self, name: "smartFocus")
+        config.userContentController.add(self, name: "ghostFrame")
+        config.userContentController.add(self, name: "novelProgress")
+
+        let wv = PlayerWebView(frame: content.bounds, configuration: config)
+        wv.autoresizingMask = [.width, .height]
+        wv.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        wv.allowsBackForwardNavigationGestures = true
+        wv.setValue(false, forKey: "drawsBackground")
+        content.addSubview(wv)
+        webView = wv
+
+        let strip = DragStripView(frame: NSRect(x: 0, y: content.bounds.height - 24, width: content.bounds.width, height: 24))
+        strip.autoresizingMask = [.width, .minYMargin]
+        content.addSubview(strip)
+        dragStrip = strip
+
+        window = w
+        setupHandle()
+        setupHUD()
+        applyScreenShareProtection()
+    }
+
+    // MARK: 窗口内悬浮胶囊 HUD
+
+    func setupHUD() {
+        guard hudPanel == nil else { return }
+        let panel = HudPanel(contentRect: NSRect(x: 0, y: 0, width: 120, height: 28), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.isMovable = false
+        panel.isMovableByWindowBackground = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.animationBehavior = .none
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.alphaValue = 0
+
+        let capsule = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 28))
+        capsule.wantsLayer = true
+        capsule.layer?.backgroundColor = NSColor(calibratedWhite: 0.06, alpha: 0.78).cgColor
+        capsule.layer?.cornerRadius = 14
+        capsule.layer?.masksToBounds = true
+        capsule.autoresizingMask = [.width, .height]
+
+        let label = NSTextField(labelWithString: "")
+        label.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        label.textColor = .white
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        label.drawsBackground = false
+        label.isBordered = false
+        label.isEditable = false
+        label.isSelectable = false
+        capsule.addSubview(label)
+        panel.contentView = capsule
+        panel.orderOut(nil)
+        hudPanel = panel
+        hudLabel = label
+    }
+
+    func showHUD(_ text: String) {
+        guard !selftest, !text.isEmpty, let w = window else { return }
+        setupHUD()
+        guard let panel = hudPanel, let label = hudLabel else { return }
+        hudGeneration += 1
+        let generation = hudGeneration
+        hudWorkItem?.cancel()
+        label.stringValue = text
+        label.sizeToFit()
+        let textSize = label.frame.size
+        let height: CGFloat = 28
+        let width = max(64, ceil(textSize.width) + 28)
+        let frame = w.frame
+        let originX = frame.midX - width / 2
+        // 主窗口顶部居中偏下
+        let originY = frame.maxY - 58 - height
+        panel.setFrame(NSRect(x: floor(originX), y: floor(originY), width: width, height: height), display: false)
+        label.frame = NSRect(x: 14, y: (height - textSize.height) / 2, width: width - 28, height: textSize.height)
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.12
+            panel.animator().alphaValue = 1
+        }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self, self.hudGeneration == generation, let p = self.hudPanel else { return }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.25
+                p.animator().alphaValue = 0
+            }, completionHandler: { [weak self] in
+                guard let self = self, self.hudGeneration == generation else { return }
+                self.hudPanel?.orderOut(nil)
+            })
+        }
+        hudWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3, execute: item)
+    }
+
+    func hideHUD() {
+        hudGeneration += 1
+        hudWorkItem?.cancel()
+        hudWorkItem = nil
+        hudPanel?.orderOut(nil)
+    }
+
+    // MARK: 外置拖动圆点
+
+    func setupHandle() {
+        guard let w = window else { return }
+        let size: CGFloat = 16
+        // 左右上角各一个：窗口贴屏幕右边时右下角的圆点会被夹进窗口里，左上角那个仍好抓。
+        for left in [true, false] {
+            let panel = HandlePanel(contentRect: NSRect(x: 0, y: 0, width: size, height: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.level = w.level
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = false
+            panel.hidesOnDeactivate = false
+            panel.isReleasedWhenClosed = false
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            panel.isFloatingPanel = true
+            panel.becomesKeyOnlyIfNeeded = true
+            panel.ignoresMouseEvents = false
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent = true
+            let dot = HandleDotView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+            dot.autoresizingMask = [.width, .height]
+            dot.onDrag = { [weak self] delta in self?.moveWindow(by: delta) }
+            panel.contentView = dot
+            w.addChildWindow(panel, ordered: .above)
+            handles.append(MiniHandle(panel: panel, dot: dot, left: left))
+        }
+        positionHandle()
+    }
+
+    func positionHandle() {
+        guard let window = window else { return }
+        let f = window.frame
+        for h in handles {
+            let size = h.panel.frame.width
+            let anchorX = h.left ? f.minX : f.maxX
+            var origin = NSPoint(x: anchorX - size / 2, y: f.maxY - size / 2)
+            if let screen = NSScreen.screens.first(where: { $0.frame.intersects(f) }) {
+                let v = screen.visibleFrame
+                if v.width > size + 4, v.height > size + 4 {
+                    origin.x = min(max(origin.x, v.minX + 2), v.maxX - size - 2)
+                    origin.y = min(max(origin.y, v.minY + 2), v.maxY - size - 2)
+                }
+            }
+            h.panel.setFrame(NSRect(origin: origin, size: NSSize(width: size, height: size)), display: false)
+        }
+    }
+
+    func moveWindow(by delta: CGSize) {
+        guard let window = window else { return }
+        var origin = window.frame.origin
+        origin.x += delta.width
+        origin.y += delta.height
+        window.setFrameOrigin(origin)
+        positionHandle()
+        scheduleSaveFrame()
+    }
+
+    func ensureVideoView() {
+        if videoView != nil { return }
+        let view = VideoLayerView(frame: container.bounds)
+        view.autoresizingMask = [.width, .height]
+        view.isHidden = true
+        view.onClick = { [weak self] in
+            guard let self = self, let p = self.player else { return }
+            if p.timeControlStatus == .playing { p.pause() } else { p.play() }
+        }
+        container.addSubview(view, positioned: .below, relativeTo: dragStrip)
+        videoView = view
+    }
+
+    func restoreFrame() {
+        let key = "sceneFrame_\(sceneMode.rawValue)"
+        if let stored = defaults.string(forKey: key) {
+            let rect = NSRectFromString(stored)
+            if rect.width >= 200, rect.height >= 200, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) {
+                window.setFrame(rect, display: false)
+                return
+            }
+        }
+        if sceneMode == .shortVideo, let legacy = defaults.string(forKey: "frame") {
+            let rect = NSRectFromString(legacy)
+            if rect.width >= 200, rect.height >= 200, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) {
+                window.setFrame(rect, display: false)
+                return
+            }
+        }
+        window.setFrame(defaultFrame(for: sceneMode), display: false)
+    }
+
+    func saveFrame() {
+        guard !selftest, let w = window else { return }
+        defaults.set(NSStringFromRect(w.frame), forKey: "sceneFrame_\(sceneMode.rawValue)")
+    }
+
+    private var pendingFrame: NSRect?
+    private var frameSaveWork: DispatchWorkItem?
+
+    /// 拖动窗口时每个鼠标事件都会触发 windowDidMove，这里合并成一次写入，避免拖动发卡。
+    func scheduleSaveFrame() {
+        guard !selftest, let w = window else { return }
+        pendingFrame = w.frame
+        frameSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.flushSaveFrame() }
+        frameSaveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    func flushSaveFrame() {
+        frameSaveWork?.cancel()
+        frameSaveWork = nil
+        guard !selftest, let f = pendingFrame else { return }
+        pendingFrame = nil
+        defaults.set(NSStringFromRect(f), forKey: "sceneFrame_\(sceneMode.rawValue)")
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        positionHandle()
+        scheduleSaveFrame()
+    }
+    func windowDidResize(_ notification: Notification) { positionHandle() }
+    func windowDidEndLiveResize(_ notification: Notification) {
+        positionHandle()
+        flushSaveFrame()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        hideWindow()
+        return false
+    }
+
+    // MARK: 状态存取
+
+    func saveState() {
+        guard !selftest else { return }
+        defaults.set(Double(opacity), forKey: "opacity")
+        defaults.set(clickThrough, forKey: "clickThrough")
+        defaults.set(muted, forKey: "muted")
+        defaults.set(displayMode, forKey: "displayMode")
+        defaults.set(displayMode != 0, forKey: "ghost") // 兼容旧版本
+        defaults.set(hideFromScreenShare, forKey: "hideFromScreenShare")
+        defaults.set(smartFocus, forKey: "smartFocus")
+        defaults.set(autoFitAspect, forKey: "autoFitAspect")
+        defaults.set(lineMode, forKey: "lineMode")
+        defaults.set(languageMode, forKey: "languageMode")
+        defaults.set(loginModeActive, forKey: "loginModeActive")
+        defaults.set(loginSavedDisplayMode, forKey: "loginSavedDisplayMode")
+        defaults.set(loginSavedDisplayMode != 0, forKey: "loginSavedGhost") // 兼容旧版本
+        defaults.set(loginSavedClickThrough, forKey: "loginSavedClickThrough")
+        defaults.set(Double(loginSavedOpacity), forKey: "loginSavedOpacity")
+        // 各场景独立记忆（登录模式时不要把不透明原色写进场景记忆）
+        let sceneOpacityValue = loginModeActive ? loginSavedOpacity : opacity
+        let sceneDisplayValue = loginModeActive ? loginSavedDisplayMode : displayMode
+        defaults.set(sceneMode.rawValue, forKey: "sceneMode")
+        defaults.set(Double(sceneOpacityValue), forKey: "sceneOpacity_\(sceneMode.rawValue)")
+        defaults.set(sceneDisplayValue, forKey: "sceneDisplayMode_\(sceneMode.rawValue)")
+        defaults.set(newsRefreshInterval, forKey: "newsRefreshInterval")
+        defaults.set(novelLogStyle, forKey: "novelLogStyle")
+        defaults.set(novelProgressMap, forKey: "novelProgressMap")
+        switch currentSource {
+        case .web(let url):
+            defaults.set("web", forKey: "srcKind")
+            defaults.set(url.absoluteString, forKey: "src")
+        case .video(let url):
+            defaults.set("video", forKey: "srcKind")
+            defaults.set(url.path, forKey: "src")
+        case .novel(let url):
+            defaults.set("novel", forKey: "srcKind")
+            defaults.set(url.path, forKey: "src")
+        case .none:
+            defaults.removeObject(forKey: "srcKind")
+            defaults.removeObject(forKey: "src")
+        }
+    }
+
+    func restoreStateAndLoad() {
+        if let kind = defaults.string(forKey: "srcKind"), let value = defaults.string(forKey: "src") {
+            if kind == "web", let url = URL(string: value), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                loadWeb(url)
+                return
+            }
+            if kind == "video" {
+                let url = URL(fileURLWithPath: value)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    playLocalVideo(url)
+                    return
+                }
+            }
+            if kind == "novel" {
+                let url = URL(fileURLWithPath: value)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    openLocalNovel(url)
+                    return
+                }
+            }
+        }
+        showStartPage()
+    }
+
+    // MARK: 场景模式与独立记忆
+
+    func storedSceneFrame(_ mode: SceneMode) -> NSRect? {
+        if selftest { return selftestSceneFrames[mode.rawValue] }
+        guard let stored = defaults.string(forKey: "sceneFrame_\(mode.rawValue)") else { return nil }
+        let rect = NSRectFromString(stored)
+        guard rect.width >= 200, rect.height >= 200, NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) else { return nil }
+        return rect
+    }
+
+    func storedSceneOpacity(_ mode: SceneMode) -> CGFloat? {
+        if selftest { return selftestSceneOpacity[mode.rawValue] }
+        let key = "sceneOpacity_\(mode.rawValue)"
+        guard defaults.object(forKey: key) != nil else { return nil }
+        let value = CGFloat(defaults.double(forKey: key))
+        guard value >= 0.05 && value <= 1.0 else { return nil }
+        return value
+    }
+
+    func storedSceneDisplayMode(_ mode: SceneMode) -> Int? {
+        if selftest { return selftestSceneDisplayMode[mode.rawValue] }
+        let key = "sceneDisplayMode_\(mode.rawValue)"
+        guard defaults.object(forKey: key) != nil else { return nil }
+        return max(0, min(2, defaults.integer(forKey: key)))
+    }
+
+    func persistSceneState(_ mode: SceneMode) {
+        guard let w = window else { return }
+        if selftest {
+            selftestSceneFrames[mode.rawValue] = w.frame
+            selftestSceneOpacity[mode.rawValue] = opacity
+            selftestSceneDisplayMode[mode.rawValue] = displayMode
+            return
+        }
+        defaults.set(NSStringFromRect(w.frame), forKey: "sceneFrame_\(mode.rawValue)")
+        defaults.set(Double(opacity), forKey: "sceneOpacity_\(mode.rawValue)")
+        defaults.set(displayMode, forKey: "sceneDisplayMode_\(mode.rawValue)")
+    }
+
+    /// 切换场景前静默退出登录模式，恢复摸鱼态参数，避免把不透明原色写进旧场景记忆
+    func exitLoginModeSilently() {
+        guard loginModeActive else { return }
+        loginModeActive = false
+        displayMode = loginSavedDisplayMode
+        clickThrough = loginSavedClickThrough
+        opacity = loginSavedOpacity
+        if displayMode == 0 && !clickThrough && opacity >= 0.999 {
+            displayMode = kDefaultDisplayMode
+            clickThrough = true
+            opacity = kDefaultOpacity
+        }
+        applyClickThrough()
+        applyAlpha()
+        updateStatusIcon()
+    }
+
+    func setSceneMode(_ mode: SceneMode, announce: Bool = true) {
+        if mode == sceneMode {
+            applyAlpha()
+            applyGhost()
+            positionHandle()
+            refreshNewsAutoRefreshTimer()
+            updateMenuStates()
+            if announce { flash(L("模式：", "Mode: ") + sceneTitle(mode)) }
+            return
+        }
+        exitLoginModeSilently()
+        // 先保存旧场景的 frame / opacity / displayMode
+        frameSaveWork?.cancel()
+        frameSaveWork = nil
+        pendingFrame = nil
+        let oldMode = sceneMode
+        persistSceneState(oldMode)
+        sceneMode = mode
+        if !selftest { defaults.set(mode.rawValue, forKey: "sceneMode") }
+        let targetFrame = storedSceneFrame(mode) ?? defaultFrame(for: mode)
+        window.setFrame(targetFrame, display: true)
+        let storedOpacity = storedSceneOpacity(mode) ?? mode.defaultOpacity
+        opacity = min(1.0, max(0.05, storedOpacity))
+        displayMode = storedSceneDisplayMode(mode) ?? mode.defaultDisplayMode
+        applyAlpha()
+        applyGhost()
+        positionHandle()
+        refreshNewsAutoRefreshTimer()
+        saveState()
+        updateMenuStates()
+        if announce { flash(L("模式：", "Mode: ") + sceneTitle(mode)) }
+    }
+
+    // MARK: 新闻模式定时静默刷新
+
+    func refreshNewsAutoRefreshTimer() {
+        let shouldRun: Bool
+        if sceneMode == .news, newsRefreshInterval > 0, case .web = currentSource, !selftest, let w = window, w.isVisible {
+            shouldRun = true
+        } else {
+            shouldRun = false
+        }
+        newsAutoRefreshTimer?.invalidate()
+        newsAutoRefreshTimer = nil
+        guard shouldRun else { return }
+        let timer = Timer(timeInterval: Double(newsRefreshInterval), repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            guard self.sceneMode == .news, self.newsRefreshInterval > 0, case .web = self.currentSource, !self.selftest, let w = self.window, w.isVisible else {
+                self.refreshNewsAutoRefreshTimer()
+                return
+            }
+            self.webView.reload()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        newsAutoRefreshTimer = timer
+    }
+
+    func setNewsRefreshInterval(_ seconds: Int, announce: Bool = true) {
+        let allowed = [0, 60, 180, 300]
+        newsRefreshInterval = allowed.contains(seconds) ? seconds : 0
+        if !selftest { defaults.set(newsRefreshInterval, forKey: "newsRefreshInterval") }
+        refreshNewsAutoRefreshTimer()
+        saveState()
+        updateMenuStates()
+        if announce {
+            if newsRefreshInterval == 0 {
+                flash(L("新闻定时刷新：关闭", "News auto-refresh: Off"))
+            } else {
+                flash(L("新闻定时刷新：每 \(newsRefreshInterval / 60) 分钟", "News auto-refresh: every \(newsRefreshInterval / 60) min"))
+            }
+        }
+    }
+
+    // MARK: 本地 .txt 小说阅读器
+
+    func openLocalNovelPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.plainText]
+        panel.message = L("选择本地小说 txt 文件", "Choose a local novel (.txt file)")
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            openLocalNovel(url)
+        }
+    }
+
+    func openLocalNovel(_ url: URL) {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: url.path) else {
+            flash(L("文件不存在", "File not found"))
+            return
+        }
+        guard url.pathExtension.lowercased() == "txt" else {
+            flash(L("只支持 txt 小说", "Only .txt novels are supported"))
+            return
+        }
+        guard let data = try? Data(contentsOf: url) else {
+            flash(L("读取失败", "Failed to read file"))
+            return
+        }
+        let text = decodeNovelData(data)
+        let wasNovelScene = sceneMode == .novel
+        stopVideo()
+        pauseWebMedia()
+        if !wasNovelScene { setSceneMode(.novel, announce: false) }
+        currentSource = .novel(url)
+        novelCurrentURL = url
+        novelText = text
+        novelContentInjected = false
+        showingNotice = false
+        webView.isHidden = false
+        if let page = Bundle.main.url(forResource: "novel", withExtension: "html") {
+            webView.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+        } else {
+            log("novel.html missing in bundle")
+            webView.loadHTMLString(fallbackNovelHTML(title: url.deletingPathExtension().lastPathComponent, text: text), baseURL: nil)
+        }
+        applyAlpha()
+        saveState()
+        window.orderFrontRegardless()
+        applyGhost()
+        refreshNewsAutoRefreshTimer()
+    }
+
+    func fallbackNovelHTML(title: String, text: String) -> String {
+        func escapeHTML(_ value: String) -> String {
+            value.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+        }
+        return "<!doctype html><html><head><meta charset='utf-8'><style>html,body{margin:0;height:100%;background:transparent;color:rgba(240,242,246,0.88);font-family:-apple-system,'PingFang SC',sans-serif}pre{white-space:pre-wrap;padding:18px;font-size:15px;line-height:1.8}</style></head><body><pre>\(escapeHTML(title))\n\n\(escapeHTML(text))</pre></body></html>"
+    }
+
+    /// 依次尝试 UTF-8 → UTF-16 → GB18030 → GBK → ISO-Latin-1，避免中文网络小说乱码
+    func decodeNovelData(_ data: Data) -> String {
+        if data.isEmpty { return "" }
+        if let s = String(data: data, encoding: .utf8) { return stripLeadingBOM(s) }
+        if let s = decodeUTF16NovelData(data) { return stripLeadingBOM(s) }
+        let gb18030Raw = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+        if let s = String(data: data, encoding: String.Encoding(rawValue: gb18030Raw)) { return stripLeadingBOM(s) }
+        let gbkRaw = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GBK_95.rawValue))
+        if let s = String(data: data, encoding: String.Encoding(rawValue: gbkRaw)) { return stripLeadingBOM(s) }
+        if let s = String(data: data, encoding: .isoLatin1) { return s }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    func stripLeadingBOM(_ s: String) -> String {
+        if s.hasPrefix("\u{FEFF}") { return String(s.dropFirst()) }
+        return s
+    }
+
+    func decodeUTF16NovelData(_ data: Data) -> String? {
+        guard data.count >= 2 else { return nil }
+        let b0 = data[data.startIndex]
+        let b1 = data[data.startIndex + 1]
+        if (b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF) {
+            return String(data: data, encoding: .utf16)
+        }
+        guard data.count % 2 == 0 else { return nil }
+        let sampleLength = min(data.count, 512)
+        var nullCount = 0
+        var idx = data.startIndex
+        for _ in 0..<sampleLength {
+            if data[idx] == 0 { nullCount += 1 }
+            idx += 1
+        }
+        if Double(nullCount) / Double(sampleLength) > 0.15 {
+            if let s = String(data: data, encoding: .utf16LittleEndian), looksLikeNovelText(s) { return s }
+        }
+        if b0 != 0 && b1 != 0 {
+            if let s = String(data: data, encoding: .utf16LittleEndian), looksLikeNovelText(s) { return s }
+            if let s = String(data: data, encoding: .utf16BigEndian), looksLikeNovelText(s) { return s }
+        }
+        return nil
+    }
+
+    func looksLikeNovelText(_ s: String) -> Bool {
+        if s.isEmpty { return false }
+        var good = 0
+        var total = 0
+        for scalar in s.unicodeScalars {
+            total += 1
+            let v = scalar.value
+            if v == 0x0A || v == 0x0D || v == 0x09 || v == 0xFEFF { good += 1; continue }
+            if v >= 0x20 && v <= 0x7E { good += 1; continue }
+            if v >= 0x4E00 && v <= 0x9FFF { good += 1; continue }
+            if v >= 0x3400 && v <= 0x4DBF { good += 1; continue }
+            if v >= 0x3000 && v <= 0x303F { good += 1; continue }
+            if v >= 0xFF00 && v <= 0xFFEF { good += 1; continue }
+            if v >= 0x2000 && v <= 0x206F { good += 1; continue }
+            if v == 0x00A0 || v == 0x00B7 || v == 0x2013 || v == 0x2014 || v == 0x2018 || v == 0x2019 || v == 0x201C || v == 0x201D || v == 0x2026 { good += 1; continue }
+        }
+        return total > 0 && Double(good) / Double(total) >= 0.85
+    }
+
+    /// 把 Swift 字符串安全编码成 JS 字面量（JSON 序列化）
+    func jsonLiteral(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value], options: []),
+              let raw = String(data: data, encoding: .utf8),
+              raw.count >= 2 else { return "\"\"" }
+        let start = raw.index(after: raw.startIndex)
+        let end = raw.index(before: raw.endIndex)
+        var literal = String(raw[start..<end])
+        literal = literal.replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+        literal = literal.replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        return literal
+    }
+
+    func handleNovelMessage(_ body: Any) {
+        if let text = body as? String, let data = text.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data, options: []) {
+            handleNovelMessage(object)
+            return
+        }
+        guard let dict = body as? [String: Any] else { return }
+        let ready = (dict["ready"] as? Bool) ?? ((dict["ready"] as? NSNumber)?.boolValue ?? false)
+        if ready {
+            if !novelContentInjected { injectNovelContent() }
+            return
+        }
+        var ratioValue: Double?
+        if let number = dict["ratio"] as? NSNumber {
+            ratioValue = number.doubleValue
+        } else if let doubleValue = dict["ratio"] as? Double {
+            ratioValue = doubleValue
+        }
+        if let ratio = ratioValue, ratio.isFinite {
+            guard case .novel(let url) = currentSource else { return }
+            let clamped = max(0.0, min(1.0, ratio))
+            novelProgressMap[url.path] = clamped
+            if !selftest { defaults.set(novelProgressMap, forKey: "novelProgressMap") }
+        }
+    }
+
+    func injectNovelContent() {
+        guard case .novel(let url) = currentSource else { return }
+        let title = url.deletingPathExtension().lastPathComponent
+        let progress = novelProgressMap[url.path] ?? 0.0
+        let safeProgress = progress.isFinite ? progress : 0.0
+        let isDark = ghostLineColor() > 0.5
+        let js = """
+        (function () {
+          if (typeof window.__stealthNovelLoad !== 'function') return false;
+          window.__stealthNovelLoad(\(jsonLiteral(title)), \(jsonLiteral(novelText)), \(String(format: "%.6f", safeProgress)), \(isDark ? "true" : "false"), \(novelLogStyle ? "true" : "false"));
+          return true;
+        })()
+        """
+        webView?.evaluateJavaScript(js) { [weak self] result, _ in
+            DispatchQueue.main.async {
+                guard let self = self, case .novel(let current) = self.currentSource, current == url else { return }
+                let ok = (result as? Bool) == true || ((result as? NSNumber)?.boolValue ?? false)
+                if ok { self.novelContentInjected = true }
+            }
+        }
+    }
+
+    // MARK: 透明度 / 穿透 / 显示隐藏
+
+    func applyAlpha() {
+        guard let window = window else { return }
+        window.alphaValue = showingNotice ? kNoticeAlpha : opacity
+    }
+
+    func applyClickThrough() {
+        window?.ignoresMouseEvents = clickThrough
+    }
+
+    // MARK: 防投屏 / 防录屏隐身
+
+    func applyScreenShareProtection() {
+        let type: NSWindow.SharingType = hideFromScreenShare ? .none : .readOnly
+        window?.sharingType = type
+        for handle in handles { handle.panel.sharingType = type }
+        hudPanel?.sharingType = type
+    }
+
+    func toggleScreenShareProtection() {
+        hideFromScreenShare.toggle()
+        applyScreenShareProtection()
+        saveState()
+        updateMenuStates()
+        flash(hideFromScreenShare ? L("防投屏隐身：开", "Screen-share stealth: On") : L("防投屏隐身：关", "Screen-share stealth: Off"))
+    }
+
+    func setOpacity(_ value: CGFloat, quiet: Bool = false) {
+        if loginModeActive { loginModeActive = false }
+        let stepped = (value * 20).rounded() / 20
+        opacity = min(1.0, max(0.05, stepped))
+        applyAlpha()
+        saveState()
+        updateMenuStates()
+        if !quiet { flash("\(Int((opacity * 100).rounded()))%") }
+    }
+
+    func stepOpacity(_ delta: CGFloat) {
+        setOpacity(opacity + delta)
+    }
+
+    func setClickThrough(_ value: Bool, announce: Bool) {
+        if loginModeActive { loginModeActive = false }
+        clickThrough = value
+        applyClickThrough()
+        if !value && announce {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+        saveState()
+        updateStatusIcon()
+        updateMenuStates()
+        if announce { flash(value ? L("穿透开", "Click-through: On") : L("穿透关", "Click-through: Off")) }
+    }
+
+    func toggleClickThrough() {
+        setClickThrough(!clickThrough, announce: true)
+    }
+
+    func showWindow() {
+        if !clickThrough {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            window.orderFrontRegardless()
+        }
+        // 窗口重新可见后恢复魔术布、网页视频轮询与本地 ghostTimer
+        applyGhost()
+        refreshNewsAutoRefreshTimer()
+        updateMenuStates()
+    }
+
+    func hideWindow() {
+        pauseMedia()
+        if case .novel = currentSource {
+            webView?.evaluateJavaScript("window.__stealthNovelPauseAutoScroll && window.__stealthNovelPauseAutoScroll()", completionHandler: nil)
+        }
+        hideHUD()
+        window.orderOut(nil)
+        // 窗口隐藏后停止本地 ghostTimer、网页魔术布视频轮询与新闻定时刷新
+        newsAutoRefreshTimer?.invalidate()
+        newsAutoRefreshTimer = nil
+        applyGhost()
+        refreshNewsAutoRefreshTimer()
+        updateMenuStates()
+    }
+
+    func toggleVisibility() {
+        if window.isVisible { hideWindow() } else { showWindow() }
+    }
+
+    /// 在主 frame 以及所有跨进程 iframe（ghostFrames）里执行脚本。
+    func evaluateInAllFrames(_ js: String) {
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+        for frame in ghostFrames where !frame.isMainFrame {
+            webView?.evaluateJavaScript(js, in: frame, in: .page, completionHandler: nil)
+        }
+    }
+
+    func pauseWebMedia() {
+        evaluateInAllFrames("document.querySelectorAll('video,audio').forEach(function(v){try{v.pause()}catch(e){}});")
+    }
+
+    func pauseMedia() {
+        player?.pause()
+        pauseWebMedia()
+    }
+
+    func applyMuted() {
+        player?.isMuted = muted
+        let flag = muted ? "true" : "false"
+        evaluateInAllFrames("window.__stealthMuted = \(flag); document.querySelectorAll('video,audio').forEach(function (v) { try { v.muted = \(flag); } catch (e) {} });")
+    }
+
+    func setMuted(_ value: Bool, announce: Bool = true) {
+        muted = value
+        applyMuted()
+        saveState()
+        updateMenuStates()
+        if announce { flash(muted ? L("已静音", "Muted") : L("已开声音", "Sound On")) }
+    }
+
+    func toggleMute() {
+        setMuted(!muted)
+    }
+
+    // MARK: 智能聚焦（网页核心内容抓取 + 真实比例自适应）
+
+    /// 网页聚焦是否生效：用户开关 + 非登录模式 + 非通知/首页；本地 novel.html 不参与网页聚焦提取
+    func effectiveSmartFocus() -> Bool {
+        guard smartFocus, !loginModeActive, !showingNotice else { return false }
+        if case .novel = currentSource { return false }
+        return true
+    }
+
+    func setSmartFocus(_ value: Bool, announce: Bool = true) {
+        smartFocus = value
+        if !selftest { defaults.set(smartFocus, forKey: "smartFocus") }
+        applySmartFocus()
+        saveState()
+        updateMenuStates()
+        if announce { flash(smartFocus ? L("智能聚焦：开", "Smart Focus: On") : L("智能聚焦：关", "Smart Focus: Off")) }
+    }
+
+    func toggleSmartFocus() {
+        setSmartFocus(!smartFocus)
+    }
+
+    func setAutoFitAspect(_ value: Bool, announce: Bool = true) {
+        autoFitAspect = value
+        if !selftest { defaults.set(autoFitAspect, forKey: "autoFitAspect") }
+        saveState()
+        updateMenuStates()
+        if announce { flash(autoFitAspect ? L("自动贴合比例：开", "Auto-Fit: On") : L("自动贴合比例：关", "Auto-Fit: Off")) }
+    }
+
+    func toggleAutoFitAspect() {
+        setAutoFitAspect(!autoFitAspect)
+    }
+
+    /// 统一把当前聚焦状态同步到页面主文档与各 iframe 帧
+    func applySmartFocus() {
+        guard !(webView?.isHidden ?? true) else { return }
+        applySmartFocusJS(frame: nil, attempt: 0)
+        for frame in ghostFrames where !frame.isMainFrame {
+            applySmartFocusJS(frame: frame, attempt: 0)
+        }
+    }
+
+    private func applySmartFocusJS(frame: WKFrameInfo?, attempt: Int) {
+        let targetScene = sceneMode.rawValue
+        let windowVisible = selftest || (window?.isVisible ?? false)
+        let active = effectiveSmartFocus() && windowVisible
+        let flag = active ? "true" : "false"
+        let js = "(function(){ if (typeof window.__stealthFocus !== 'function') return false; window.__stealthFocus(\(flag), \(targetScene)); return true; })()"
+        let handle: (Bool) -> Void = { [weak self] applied in
+            guard let self = self else { return }
+            // 只有在“需要开启聚焦”且脚本尚未就绪时才重试；关闭聚焦调用一次即可。
+            guard active, !applied, attempt < 8 else { return }
+            let stillSameScene = self.sceneMode.rawValue == targetScene
+            let stillActive = self.effectiveSmartFocus() && (self.selftest || (self.window?.isVisible ?? false))
+            guard stillSameScene, stillActive, !(self.webView?.isHidden ?? false) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self = self else { return }
+                guard self.sceneMode.rawValue == targetScene, self.effectiveSmartFocus(), !(self.webView?.isHidden ?? false) else { return }
+                self.applySmartFocusJS(frame: frame, attempt: attempt + 1)
+            }
+        }
+        if let frame = frame {
+            webView?.evaluateJavaScript(js, in: frame, in: .page) { result in
+                switch result {
+                case .success(let value):
+                    let ok = (value as? Bool) == true || ((value as? NSNumber)?.boolValue ?? false)
+                    handle(ok)
+                case .failure:
+                    handle(false)
+                }
+            }
+        } else {
+            webView?.evaluateJavaScript(js) { result, _ in
+                handle((result as? Bool) == true)
+            }
+        }
+    }
+
+    func handleSmartFocusMessage(_ body: Any) {
+        if let text = body as? String, let data = text.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data, options: []) {
+            handleSmartFocusMessage(object)
+            return
+        }
+        guard let dict = body as? [String: Any] else { return }
+        let kind = (dict["kind"] as? String) ?? ""
+        if kind == "video" {
+            var aspect: CGFloat?
+            let width = (dict["width"] as? NSNumber)?.doubleValue ?? (dict["width"] as? Double)
+            let height = (dict["height"] as? NSNumber)?.doubleValue ?? (dict["height"] as? Double)
+            if let w = width, let h = height, w >= 64, h >= 64 {
+                aspect = CGFloat(w / h)
+            } else if let a = (dict["aspect"] as? NSNumber)?.doubleValue ?? (dict["aspect"] as? Double), a.isFinite, a > 0 {
+                aspect = CGFloat(a)
+            }
+            if let aspect = aspect {
+                DispatchQueue.main.async { [weak self] in
+                    self?.fitWindowToAspect(aspect)
+                }
+            }
+        }
+        // article 消息仅用于观测正文字数，不触发窗口调整
+    }
+
+    /// 纯计算：根据视频真实宽高比算出贴合窗口的 frame（保持右下角锚点，钳制在可见屏幕内）
+    func computeFittedFrame(current: NSRect, aspect rawAspect: CGFloat, visibleScreen: NSRect) -> NSRect {
+        guard rawAspect.isFinite, rawAspect > 0 else { return current }
+        let aspect = min(max(rawAspect, 0.42), 2.40)
+        var width: CGFloat = current.width
+        var height: CGFloat = current.height
+        let maxVisibleW = max(120, visibleScreen.width - 40)
+        let maxVisibleH = max(120, visibleScreen.height - 40)
+        if aspect < 0.85 {
+            // 竖屏：目标高度优先，再反算宽度并保证不超出屏幕
+            let targetHeight = min(max(current.height, 460), min(680, visibleScreen.height - 60))
+            height = targetHeight
+            width = min(max((height * aspect).rounded(), 240), 480)
+            height = (width / aspect).rounded()
+            if height > maxVisibleH {
+                height = maxVisibleH
+                width = max(60, (height * aspect).rounded())
+            }
+        } else if aspect > 1.15 {
+            // 横屏：目标宽度优先，再反算高度并保证不超出屏幕
+            let targetWidth = min(max(current.width, 460), min(660, visibleScreen.width - 80))
+            width = targetWidth
+            height = min(max((width / aspect).rounded(), 220), 460)
+            width = (height * aspect).rounded()
+            if width > maxVisibleW {
+                width = maxVisibleW
+                height = max(60, (width / aspect).rounded())
+            }
+        } else {
+            // 近方形：以较短边为基准边，按 aspect 计算宽高
+            let base = min(max(min(current.width, current.height), 340), 480)
+            if aspect >= 1 {
+                height = base.rounded()
+                width = (height * aspect).rounded()
+            } else {
+                width = base.rounded()
+                height = (width / aspect).rounded()
+            }
+            if width > maxVisibleW {
+                width = maxVisibleW
+                height = (width / aspect).rounded()
+            }
+            if height > maxVisibleH {
+                height = maxVisibleH
+                width = (height * aspect).rounded()
+            }
+        }
+        // 锚点稳定：保持窗口右下角 (maxX, minY) 不变
+        var originX = current.maxX - width
+        var originY = current.minY
+        // 钳制在 visibleScreen 内，绝不跳出屏幕
+        let minX = visibleScreen.minX
+        let maxX = max(minX, visibleScreen.maxX - width)
+        let minY = visibleScreen.minY
+        let maxY = max(minY, visibleScreen.maxY - height)
+        originX = min(max(originX, minX), maxX)
+        originY = min(max(originY, minY), maxY)
+        return NSRect(x: originX.rounded(), y: originY.rounded(), width: width, height: height)
+    }
+
+    func aspectLabel(_ aspect: CGFloat) -> String {
+        let clamped = min(max(aspect, 0.42), 2.40)
+        let candidates: [(CGFloat, String)] = [
+            (16.0 / 9.0, "16:9"),
+            (9.0 / 16.0, "9:16"),
+            (4.0 / 3.0, "4:3"),
+            (3.0 / 4.0, "3:4"),
+            (21.0 / 9.0, "21:9"),
+            (1.0, "1:1")
+        ]
+        for (ratio, label) in candidates where abs(clamped - ratio) < 0.03 {
+            return label
+        }
+        return String(format: "%.2f", aspect)
+    }
+
+    func fitWindowToAspect(_ aspect: CGFloat, announce: Bool = true) {
+        guard smartFocus, autoFitAspect, !loginModeActive, !showingNotice, !selftest else { return }
+        guard aspect.isFinite, aspect > 0, let window = window else { return }
+        let current = window.frame
+        let screen = NSScreen.screens.first(where: { $0.frame.intersects(current) }) ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let fitted = computeFittedFrame(current: current, aspect: aspect, visibleScreen: visible)
+        if abs(fitted.width - current.width) <= 6 && abs(fitted.height - current.height) <= 6 { return }
+        window.setFrame(fitted, display: true, animate: false)
+        positionHandle()
+        scheduleSaveFrame()
+        if announce { flash(L("已贴合 \(aspectLabel(aspect))", "Fitted to \(aspectLabel(aspect))")) }
+    }
+
+    // MARK: 魔术布（线稿层）
+
+    func ghostLineColor() -> Double {
+        if lineMode == 1 { return 0.05 }
+        if lineMode == 2 { return 0.95 }
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark ? 0.95 : 0.05
+    }
+
+    func ghostActive() -> Bool {
+        guard displayMode != 0, !showingNotice else { return false }
+        guard currentSource != nil else { return false }
+        // 窗口隐藏时暂停本地 ghostTimer 与网页端魔术布视频轮询；selftest 离屏截图不受影响
+        if !selftest, let w = window, !w.isVisible { return false }
+        return true
+    }
+
+    func applyGhost() {
+        let active = ghostActive()
+        let mode = active ? displayMode : 0
+        let color = String(format: "%.2f", ghostLineColor())
+        let scene = sceneMode.rawValue
+        // 每个文档（含跨进程 iframe）各自套滤镜：主文档的 CSS filter 管不到跨进程 iframe 的内部，
+        // 各帧的脚本会各自把自己的视频/画布单独处理，避免每帧重算整帧滤镜。
+        // 本地视频播放时 webView 已隐藏并卸载为空页，不再向隐藏页面注入魔术布轮询。
+        if !(webView?.isHidden ?? true) {
+            applyGhostJS(mode: mode, rgb: color, scene: scene)
+            for frame in ghostFrames where !frame.isMainFrame {
+                applyGhostJS(mode: mode, rgb: color, scene: scene, frame: frame)
+            }
+            if case .novel = currentSource {
+                applyNovelStyle()
+            }
+        }
+        if let videoView = videoView {
+            videoView.playerLayer.isHidden = active
+            videoView.ghostLayer.isHidden = !active
+            if !active { videoView.ghostLayer.contents = nil }
+        }
+        applySmartFocus()
+        refreshGhostTimer()
+    }
+
+    /// 同步本地小说阅读器的深浅色/终端日志皮肤（与 novel.html 约定接口）
+    func applyNovelStyle() {
+        guard case .novel = currentSource else { return }
+        let isDark = ghostLineColor() > 0.5
+        let js = "window.__stealthNovelStyle && window.__stealthNovelStyle(\(isDark ? "true" : "false"), \(novelLogStyle ? "true" : "false"))"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    /// 页面是 SPA / iframe 套壳时，documentEnd 钩子常常等不到（长加载页面不会触发 didFinish），
+    /// 所以脚本提前到 documentStart，并在文档未就绪时短暂重试，直到 __stealthGhost 真正生效。
+    private func applyGhostJS(mode: Int, rgb: String, scene: Int, attempt: Int = 0, frame: WKFrameInfo? = nil) {
+        let js = "(function(){ if (!window.__stealthGhost) return false; window.__stealthGhost(\(mode), \(rgb), \(scene)); return true; })()"
+        let handle: (Bool) -> Void = { [weak self] applied in
+            guard let self = self else { return }
+            let sceneNeedsCss = scene == 3 || scene == 4
+            let needsApply = mode != 0 || sceneNeedsCss
+            let activeNow = self.ghostActive() || (sceneNeedsCss && self.sceneMode.rawValue == scene)
+            if needsApply, !applied, attempt < 8, activeNow, !(self.webView?.isHidden ?? false) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                    guard let self = self, self.displayMode == mode, self.sceneMode.rawValue == scene, !(self.webView?.isHidden ?? false) else { return }
+                    let stillActive = self.ghostActive() || (sceneNeedsCss && self.sceneMode.rawValue == scene)
+                    guard stillActive else { return }
+                    self.applyGhostJS(mode: mode, rgb: rgb, scene: scene, attempt: attempt + 1, frame: frame)
+                }
+            }
+        }
+        if let frame = frame {
+            webView?.evaluateJavaScript(js, in: frame, in: .page) { result in
+                handle(((try? result.get()) as? Bool) == true)
+            }
+        } else {
+            webView?.evaluateJavaScript(js) { result, _ in
+                handle((result as? Bool) == true)
+            }
+        }
+    }
+
+    // MARK: WKScriptMessageHandler（主文档就绪后重套魔术布 / 本地小说通信）
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "novelProgress" {
+            handleNovelMessage(message.body)
+            return
+        }
+        if message.name == "smartFocus" {
+            handleSmartFocusMessage(message.body)
+            return
+        }
+        guard message.name == "ghostFrame" else { return }
+        let frame = message.frameInfo
+        let key = (frame.isMainFrame ? "main" : "sub") + "|" + (frame.request.url?.absoluteString ?? "")
+        if let idx = ghostFrames.firstIndex(where: { ($0.isMainFrame ? "main" : "sub") + "|" + ($0.request.url?.absoluteString ?? "") == key }) {
+            ghostFrames[idx] = frame
+        } else {
+            ghostFrames.append(frame)
+            if ghostFrames.count > 60 { ghostFrames.removeFirst(ghostFrames.count - 60) }
+        }
+        let mode = ghostActive() ? displayMode : 0
+        let color = String(format: "%.2f", ghostLineColor())
+        if webView?.isHidden != true {
+            applyGhostJS(mode: mode, rgb: color, scene: sceneMode.rawValue, frame: frame)
+            applySmartFocusJS(frame: frame, attempt: 0)
+        }
+    }
+
+    func displayModeTitle(_ mode: Int) -> String {
+        switch mode {
+        case 1: return L("线稿", "Sketch")
+        case 2: return L("灰度隐身", "Gray Stealth")
+        default: return L("原色", "Original Color")
+        }
+    }
+
+    func setDisplayMode(_ mode: Int, announce: Bool = true) {
+        if loginModeActive { loginModeActive = false }
+        let clamped = max(0, min(2, mode))
+        displayMode = clamped
+        applyGhost()
+        saveState()
+        updateMenuStates()
+        if announce { flash(L("魔术布：", "Magic Cloth: ") + displayModeTitle(clamped)) }
+    }
+
+    /// ⌥G：线稿(1) → 灰度隐身(2) → 原色(0) → 线稿(1)
+    func cycleDisplayMode(announce: Bool = true) {
+        if loginModeActive { loginModeActive = false }
+        let next: Int
+        switch displayMode {
+        case 1: next = 2
+        case 2: next = 0
+        default: next = 1
+        }
+        setDisplayMode(next, announce: announce)
+    }
+
+    func toggleGhost() {
+        if case .novel = currentSource {
+            novelLogStyle.toggle()
+            if !selftest { defaults.set(novelLogStyle, forKey: "novelLogStyle") }
+            applyNovelStyle()
+            saveState()
+            updateMenuStates()
+            flash(novelLogStyle ? L("小说皮肤：终端日志", "Novel Skin: Terminal Log") : L("小说皮肤：纯净文字", "Novel Skin: Clean Text"))
+            return
+        }
+        cycleDisplayMode()
+    }
+
+    func toggleLoginMode() {
+        if !loginModeActive {
+            // 如果当前已经是「原色 + 可点击 + 不透明」（例如手动改过，或从旧版本/默认值启动），
+            // 这个状态不能当作“摸鱼原状态”存下来，否则退出登录模式时还是原样、看起来像没恢复。
+            let alreadyLoginState = displayMode == 0 && !clickThrough && opacity >= 0.999
+            loginSavedDisplayMode = alreadyLoginState ? kDefaultDisplayMode : displayMode
+            loginSavedClickThrough = alreadyLoginState ? true : clickThrough
+            loginSavedOpacity = alreadyLoginState ? kDefaultOpacity : opacity
+            loginModeActive = true
+            displayMode = 0
+            applyGhost()
+            clickThrough = false
+            applyClickThrough()
+            opacity = 1.0
+            applyAlpha()
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            saveState()
+            updateStatusIcon()
+            updateMenuStates()
+            flash(L("登录模式：原色 + 可点击", "Login Mode: Color + Clickable"))
+        } else {
+            loginModeActive = false
+            displayMode = loginSavedDisplayMode
+            clickThrough = loginSavedClickThrough
+            opacity = loginSavedOpacity
+            if displayMode == 0 && !clickThrough && opacity >= 0.999 {
+                displayMode = kDefaultDisplayMode
+                clickThrough = true
+                opacity = kDefaultOpacity
+            }
+            applyGhost()
+            applyClickThrough()
+            applyAlpha()
+            saveState()
+            updateStatusIcon()
+            updateMenuStates()
+            flash(L("已恢复摸鱼", "Back to Stealth"))
+        }
+    }
+
+    func setLineMode(_ mode: Int) {
+        lineMode = max(0, min(2, mode))
+        applyGhost()
+        saveState()
+        updateMenuStates()
+        flash([L("自动", "Auto"), L("深色线条", "Dark Lines"), L("浅色线条", "Light Lines")][lineMode])
+    }
+
+    func refreshGhostTimer() {
+        if ghostActive(), case .video = currentSource, player != nil {
+            if ghostTimer == nil {
+                let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                    self?.renderGhostFrame()
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                ghostTimer = timer
+            }
+        } else {
+            ghostTimer?.invalidate()
+            ghostTimer = nil
+        }
+    }
+
+    func renderGhostFrame() {
+        guard ghostActive(), case .video = currentSource, let output = videoOutput, player != nil else { return }
+        let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
+        guard output.hasNewPixelBuffer(forItemTime: itemTime) else { return }
+        guard let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else { return }
+        var image = CIImage(cvPixelBuffer: buffer)
+        let transform = videoPreferredTransform
+        if !transform.isIdentity {
+            image = image.transformed(by: transform)
+            let extent = image.extent
+            image = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+        }
+        let extent = image.extent
+        let maxSide: CGFloat = 900
+        let longest = max(extent.width, extent.height)
+        if longest > maxSide {
+            let scale = maxSide / longest
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        let outputImage: CIImage
+        if displayMode == 2 {
+            // 灰度隐身：CIColorControls 柔和灰度帧（复用已验证稳定的 ghostLayer 链路，避免 playerLayer.filters 黑屏）
+            guard let grayFilter = CIFilter(name: "CIColorControls") else { return }
+            grayFilter.setValue(image, forKey: kCIInputImageKey)
+            grayFilter.setValue(0.0, forKey: "inputSaturation")
+            grayFilter.setValue(0.85, forKey: "inputContrast")
+            guard let grayImage = grayFilter.outputImage else { return }
+            outputImage = grayImage.cropped(to: grayImage.extent)
+        } else {
+            guard let filter = CIFilter(name: "CILineOverlay") else { return }
+            filter.setValue(image, forKey: kCIInputImageKey)
+            filter.setValue(0.07, forKey: "inputNRNoiseLevel")
+            filter.setValue(0.7, forKey: "inputNRSharpness")
+            filter.setValue(1.2, forKey: "inputEdgeIntensity")
+            filter.setValue(0.1, forKey: "inputThreshold")
+            filter.setValue(50.0, forKey: "inputContrast")
+            guard let lineImage = filter.outputImage else { return }
+            let color = CGFloat(ghostLineColor())
+            let recolor = CIFilter(name: "CIColorMatrix")
+            recolor?.setValue(lineImage, forKey: kCIInputImageKey)
+            recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputRVector")
+            recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputGVector")
+            recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputBVector")
+            recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+            recolor?.setValue(CIVector(x: color, y: color, z: color, w: 0), forKey: "inputBiasVector")
+            let recolored = recolor?.outputImage ?? lineImage
+            outputImage = recolored.cropped(to: recolored.extent)
+        }
+        if let cg = ghostContext.createCGImage(outputImage, from: outputImage.extent) {
+            videoView?.ghostLayer.contents = cg
+        }
+    }
+
+    // MARK: 状态栏
+
+    func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.imagePosition = .imageLeading
+        item.button?.toolTip = L("摸鱼播放器", "LazyScout")
+        statusItem = item
+        rebuildStatusMenu()
+    }
+
+    func rebuildStatusMenu() {
+        let menu = NSMenu()
+        menu.delegate = self
+
+        sceneModeItems = []
+        newsRefreshItems = []
+        displayModeItems = []
+        lineModeItems = []
+        opacityMenuItems = []
+        languageItems = []
+
+        let visibility = NSMenuItem(title: L("隐藏窗口　⌥H", "Hide Window　⌥H"), action: #selector(actionToggleVisibility), keyEquivalent: "")
+        visibility.target = self
+        menu.addItem(visibility)
+        visibilityItem = visibility
+
+        let click = NSMenuItem(title: L("鼠标穿透", "Click-Through"), action: #selector(actionToggleClickThrough), keyEquivalent: "")
+        click.target = self
+        menu.addItem(click)
+        clickThroughItem = click
+
+        let mute = NSMenuItem(title: L("静音", "Mute"), action: #selector(actionToggleMute), keyEquivalent: "")
+        mute.target = self
+        menu.addItem(mute)
+        muteItem = mute
+
+        let sceneRoot = NSMenuItem(title: L("场景模式", "Scene Mode"), action: nil, keyEquivalent: "")
+        let sceneMenu = NSMenu(title: L("场景模式", "Scene Mode"))
+        let sceneTitles: [(SceneMode, String)] = [
+            (.shortVideo, L("短视频模式　⌥1", "Short Video Mode　⌥1")),
+            (.video, L("视频模式　⌥2", "Video Mode　⌥2")),
+            (.novel, L("小说模式　⌥3", "Novel Mode　⌥3")),
+            (.news, L("新闻模式　⌥4", "News Mode　⌥4"))
+        ]
+        for (mode, title) in sceneTitles {
+            let entry = NSMenuItem(title: title, action: #selector(actionSetSceneMode(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.tag = mode.rawValue
+            sceneMenu.addItem(entry)
+            sceneModeItems.append(entry)
+        }
+        sceneRoot.submenu = sceneMenu
+        menu.addItem(sceneRoot)
+
+        let smartFocusEntry = NSMenuItem(title: L("智能聚焦（提取视频/正文）　⌥F", "Smart Focus (Extract Video/Article)　⌥F"), action: #selector(actionToggleSmartFocus), keyEquivalent: "")
+        smartFocusEntry.target = self
+        menu.addItem(smartFocusEntry)
+        smartFocusItem = smartFocusEntry
+
+        let autoFitEntry = NSMenuItem(title: L("自动贴合画面比例", "Auto-Fit Aspect Ratio"), action: #selector(actionToggleAutoFitAspect), keyEquivalent: "")
+        autoFitEntry.target = self
+        menu.addItem(autoFitEntry)
+        autoFitAspectItem = autoFitEntry
+
+        let newsRoot = NSMenuItem(title: L("新闻定时刷新", "News Auto-Refresh"), action: nil, keyEquivalent: "")
+        let newsMenu = NSMenu(title: L("新闻定时刷新", "News Auto-Refresh"))
+        let newsOptions: [(Int, String)] = [
+            (0, L("关闭", "Off")),
+            (60, L("每 1 分钟", "Every 1 min")),
+            (180, L("每 3 分钟", "Every 3 min")),
+            (300, L("每 5 分钟", "Every 5 min"))
+        ]
+        for (seconds, title) in newsOptions {
+            let entry = NSMenuItem(title: title, action: #selector(actionSetNewsRefreshInterval(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.tag = seconds
+            newsMenu.addItem(entry)
+            newsRefreshItems.append(entry)
+        }
+        newsRoot.submenu = newsMenu
+        menu.addItem(newsRoot)
+
+        let displayRoot = NSMenuItem(title: L("显示模式（⌥G 切换）", "Display Mode (⌥G to cycle)"), action: nil, keyEquivalent: "")
+        let displayMenu = NSMenu(title: L("显示模式", "Display Mode"))
+        for (idx, title) in [L("原色", "Original Color"), L("线稿", "Sketch"), L("灰度隐身", "Gray Stealth")].enumerated() {
+            let entry = NSMenuItem(title: title, action: #selector(actionSetDisplayMode(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.tag = idx
+            displayMenu.addItem(entry)
+            displayModeItems.append(entry)
+        }
+        displayRoot.submenu = displayMenu
+        menu.addItem(displayRoot)
+
+        let screenShareItem = NSMenuItem(title: L("防投屏/防录屏隐身", "Hide from Screen Share/Recording"), action: #selector(actionToggleScreenShareProtection), keyEquivalent: "")
+        screenShareItem.target = self
+        menu.addItem(screenShareItem)
+        hideFromScreenShareItem = screenShareItem
+
+        let playPauseItem = NSMenuItem(title: L("播放/暂停　⌥Space", "Play/Pause　⌥Space"), action: #selector(actionTogglePlayPause), keyEquivalent: "")
+        playPauseItem.target = self
+        menu.addItem(playPauseItem)
+        let nextItem = NSMenuItem(title: L("下一条 / 快进 10s　⌥↓", "Next / Forward 10s　⌥↓"), action: #selector(actionNextItem), keyEquivalent: "")
+        nextItem.target = self
+        menu.addItem(nextItem)
+        let prevItem = NSMenuItem(title: L("上一条 / 快退 10s　⌥↑", "Prev / Rewind 10s　⌥↑"), action: #selector(actionPrevItem), keyEquivalent: "")
+        prevItem.target = self
+        menu.addItem(prevItem)
+
+        let loginMode = NSMenuItem(title: L("登录模式（原色 + 可点击 + 不透明）　⌥⇧B", "Login Mode (Color + Clickable + Opaque)　⌥⇧B"), action: #selector(actionToggleLoginMode), keyEquivalent: "")
+        loginMode.target = self
+        menu.addItem(loginMode)
+        loginModeItem = loginMode
+
+        let lineRoot = NSMenuItem(title: L("线稿颜色", "Sketch Line Color"), action: nil, keyEquivalent: "")
+        let lineMenu = NSMenu(title: L("线稿颜色", "Sketch Line Color"))
+        for (idx, title) in [L("自动（跟随外观）", "Auto (Follow Appearance)"), L("深色线条", "Dark Lines"), L("浅色线条", "Light Lines")].enumerated() {
+            let entry = NSMenuItem(title: title, action: #selector(actionSetLineMode(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.tag = idx
+            lineMenu.addItem(entry)
+            lineModeItems.append(entry)
+        }
+        lineRoot.submenu = lineMenu
+        menu.addItem(lineRoot)
+
+        menu.addItem(.separator())
+
+        let up = NSMenuItem(title: L("更不透明　⌥=", "More Opaque　⌥="), action: #selector(actionOpacityUp), keyEquivalent: "")
+        up.target = self
+        menu.addItem(up)
+        let down = NSMenuItem(title: L("更透明　⌥-", "More Transparent　⌥-"), action: #selector(actionOpacityDown), keyEquivalent: "")
+        down.target = self
+        menu.addItem(down)
+
+        let opacityRoot = NSMenuItem(title: L("透明度", "Opacity"), action: nil, keyEquivalent: "")
+        let opacityMenu = NSMenu(title: L("透明度", "Opacity"))
+        for percent in [10, 15, 20, 25, 30, 40, 50, 70, 100] {
+            let entry = NSMenuItem(title: "\(percent)%", action: #selector(actionSetOpacityPercent(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.tag = percent
+            opacityMenu.addItem(entry)
+            opacityMenuItems.append(entry)
+        }
+        opacityRoot.submenu = opacityMenu
+        menu.addItem(opacityRoot)
+
+        menu.addItem(.separator())
+
+        let loadClipboardItem = NSMenuItem(title: L("打开剪贴板里的链接　⌥L", "Open Link from Clipboard　⌥L"), action: #selector(actionLoadClipboard), keyEquivalent: "")
+        loadClipboardItem.target = self
+        menu.addItem(loadClipboardItem)
+
+        let openLinkItem = NSMenuItem(title: L("打开链接…", "Open Link…"), action: #selector(actionOpenLinkPrompt), keyEquivalent: "")
+        openLinkItem.target = self
+        menu.addItem(openLinkItem)
+
+        let openVideoItem = NSMenuItem(title: L("打开本地视频…", "Open Local Video…"), action: #selector(actionOpenLocalVideo), keyEquivalent: "")
+        openVideoItem.target = self
+        menu.addItem(openVideoItem)
+
+        let openNovelItem = NSMenuItem(title: L("打开本地小说 (.txt)…", "Open Local Novel (.txt)…"), action: #selector(actionOpenLocalNovel), keyEquivalent: "")
+        openNovelItem.target = self
+        menu.addItem(openNovelItem)
+
+        menu.addItem(.separator())
+
+        let reloadItem = NSMenuItem(title: L("重新加载", "Reload"), action: #selector(actionReload), keyEquivalent: "")
+        reloadItem.target = self
+        menu.addItem(reloadItem)
+
+        let resetFrameItem = NSMenuItem(title: L("恢复默认窗口大小", "Reset Window Size"), action: #selector(actionResetFrame), keyEquivalent: "")
+        resetFrameItem.target = self
+        menu.addItem(resetFrameItem)
+
+        let homeItem = NSMenuItem(title: L("回到首页", "Back to Home"), action: #selector(actionGoHome), keyEquivalent: "")
+        homeItem.target = self
+        menu.addItem(homeItem)
+
+        menu.addItem(.separator())
+
+        let languageRoot = NSMenuItem(title: L("语言", "Language"), action: nil, keyEquivalent: "")
+        let languageMenu = NSMenu(title: L("语言", "Language"))
+        let languageOptions: [(Int, String)] = [
+            (0, L("跟随系统", "System Default")),
+            (1, "中文"),
+            (2, "English")
+        ]
+        for (modeValue, title) in languageOptions {
+            let entry = NSMenuItem(title: title, action: #selector(actionSetLanguage(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.tag = modeValue
+            languageMenu.addItem(entry)
+            languageItems.append(entry)
+        }
+        languageRoot.submenu = languageMenu
+        menu.addItem(languageRoot)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: L("退出摸鱼播放器", "Quit LazyScout"), action: #selector(actionQuit), keyEquivalent: "")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem?.menu = menu
+        statusMenu = menu
+        updateStatusIcon()
+        updateMenuStates()
+    }
+
+    func updateStatusIcon() {
+        guard let button = statusItem?.button else { return }
+        let name = clickThrough ? "play.rectangle" : "play.rectangle.fill"
+        if let image = NSImage(systemSymbolName: name, accessibilityDescription: L("摸鱼播放器", "LazyScout")) {
+            image.isTemplate = true
+            button.image = image
+        }
+        button.toolTip = clickThrough
+            ? L("摸鱼播放器 · 鼠标穿透中（⌥T 切换交互）", "LazyScout · Click-through (⌥T to interact)")
+            : L("摸鱼播放器 · 可交互（⌥T 开启穿透）", "LazyScout · Interactive (⌥T for click-through)")
+    }
+
+    func updateMenuStates() {
+        visibilityItem?.title = (window?.isVisible ?? false) ? L("隐藏窗口　⌥H", "Hide Window　⌥H") : L("显示窗口　⌥H", "Show Window　⌥H")
+        clickThroughItem?.state = clickThrough ? .on : .off
+        clickThroughItem?.title = clickThrough ? L("鼠标穿透（已开启）", "Click-Through (On)") : L("鼠标穿透（已关闭）", "Click-Through (Off)")
+        muteItem?.state = muted ? .on : .off
+        muteItem?.title = muted ? L("静音（⌥M）", "Muted (⌥M)") : L("有声音（⌥M）", "Sound On (⌥M)")
+        for item in displayModeItems { item.state = item.tag == displayMode ? .on : .off }
+        for item in sceneModeItems { item.state = item.tag == sceneMode.rawValue ? .on : .off }
+        for item in newsRefreshItems { item.state = item.tag == newsRefreshInterval ? .on : .off }
+        hideFromScreenShareItem?.state = hideFromScreenShare ? .on : .off
+        hideFromScreenShareItem?.title = hideFromScreenShare ? L("防投屏/防录屏隐身（已开启）", "Hide from Screen Share/Recording (On)") : L("防投屏/防录屏隐身（已关闭）", "Hide from Screen Share/Recording (Off)")
+        for item in lineModeItems { item.state = item.tag == lineMode ? .on : .off }
+        loginModeItem?.state = loginModeActive ? .on : .off
+        loginModeItem?.title = L("登录模式（原色 + 可点击 + 不透明）　⌥⇧B", "Login Mode (Color + Clickable + Opaque)　⌥⇧B")
+        smartFocusItem?.state = smartFocus ? .on : .off
+        autoFitAspectItem?.state = autoFitAspect ? .on : .off
+        for item in languageItems { item.state = item.tag == languageMode ? .on : .off }
+        let percent = Int((opacity * 100).rounded())
+        for item in opacityMenuItems {
+            item.state = item.tag == percent ? .on : .off
+        }
+    }
+
+    func flash(_ text: String) {
+        showHUD(text)
+        guard let button = statusItem?.button else { return }
+        flashWorkItem?.cancel()
+        button.title = " " + text
+        let item = DispatchWorkItem { [weak self] in
+            self?.statusItem?.button?.title = ""
+        }
+        flashWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: item)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        updateMenuStates()
+    }
+
+    // MARK: 全局热键
+
+    func registerHotKeys() {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        hotKeyHandlerStatus = InstallEventHandler(GetApplicationEventTarget(), carbonHotKeyHandler, 1, &eventType, nil, &hotKeyHandlerRef)
+
+        let optionMods = UInt32(optionKey)
+        let optionShiftMods = UInt32(optionKey | shiftKey)
+        let defs: [(String, UInt32, UInt32, HotKey)] = [
+            ("showHide", UInt32(kVK_ANSI_H), optionMods, .showHide),
+            ("clickThrough", UInt32(kVK_ANSI_T), optionMods, .clickThrough),
+            ("opacityDown", UInt32(kVK_ANSI_Minus), optionMods, .opacityDown),
+            ("opacityUp", UInt32(kVK_ANSI_Equal), optionMods, .opacityUp),
+            ("clipboard", UInt32(kVK_ANSI_L), optionMods, .clipboard),
+            ("mute", UInt32(kVK_ANSI_M), optionMods, .mute),
+            ("ghost", UInt32(kVK_ANSI_G), optionMods, .ghost),
+            ("loginMode", UInt32(kVK_ANSI_B), optionShiftMods, .loginMode),
+            ("playPause", UInt32(kVK_Space), optionMods, .playPause),
+            ("nextItem", UInt32(kVK_DownArrow), optionMods, .nextItem),
+            ("prevItem", UInt32(kVK_UpArrow), optionMods, .prevItem),
+            ("scene1", UInt32(kVK_ANSI_1), optionMods, .scene1),
+            ("scene2", UInt32(kVK_ANSI_2), optionMods, .scene2),
+            ("scene3", UInt32(kVK_ANSI_3), optionMods, .scene3),
+            ("scene4", UInt32(kVK_ANSI_4), optionMods, .scene4),
+            ("smartFocus", UInt32(kVK_ANSI_F), optionMods, .smartFocus)
+        ]
+        for (name, keyCode, modifiers, id) in defs {
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: kSignature, id: id.rawValue), GetApplicationEventTarget(), 0, &ref)
+            hotKeyStatus.append((name, status))
+            if status == noErr { hotKeys.append(ref) } else { log("hotkey \(name) failed: \(status)") }
+        }
+    }
+
+    func handleHotKey(_ id: UInt32) {
+        guard let hotKey = HotKey(rawValue: id) else { return }
+        switch hotKey {
+        case .showHide: toggleVisibility()
+        case .clickThrough: toggleClickThrough()
+        case .opacityDown: stepOpacity(-kOpacityStep)
+        case .opacityUp: stepOpacity(kOpacityStep)
+        case .clipboard: loadClipboard()
+        case .mute: toggleMute()
+        case .ghost: toggleGhost()
+        case .loginMode: toggleLoginMode()
+        case .playPause: togglePlayPause()
+        case .nextItem: nextItem()
+        case .prevItem: prevItem()
+        case .scene1: setSceneMode(.shortVideo)
+        case .scene2: setSceneMode(.video)
+        case .scene3: setSceneMode(.novel)
+        case .scene4: setSceneMode(.news)
+        case .smartFocus: toggleSmartFocus()
+        }
+    }
+
+    // MARK: 穿透态快捷刷片控制（⌥Space / ⌥↓ / ⌥↑）
+
+    func togglePlayPause() {
+        if case .novel = currentSource {
+            let js = """
+            (function () {
+              try {
+                if (typeof window.__stealthNovelToggleAutoScroll !== 'function') return 'missing';
+                var r = window.__stealthNovelToggleAutoScroll();
+                if (typeof r === 'boolean') return r ? 'on' : 'off';
+                if (typeof r === 'string') return r === 'on' ? 'on' : 'off';
+                if (typeof r === 'number') return r ? 'on' : 'off';
+                var shadow = !window.__stealthNovelAutoScrollShadow;
+                window.__stealthNovelAutoScrollShadow = shadow;
+                return shadow ? 'on' : 'off';
+              } catch (e) { return 'error'; }
+            })()
+            """
+            webView?.evaluateJavaScript(js) { [weak self] result, _ in
+                DispatchQueue.main.async {
+                    if (result as? String) == "on" {
+                        self?.flash(self?.L("自动滚屏开", "Auto-scroll On") ?? "Auto-scroll On")
+                    } else if (result as? String) == "off" {
+                        self?.flash(self?.L("自动滚屏关", "Auto-scroll Off") ?? "Auto-scroll Off")
+                    } else {
+                        self?.flash(self?.L("自动滚屏", "Auto-scroll") ?? "Auto-scroll")
+                    }
+                }
+            }
+            return
+        }
+        if case .video = currentSource, let p = player {
+            if p.timeControlStatus == .playing || p.rate > 0 {
+                p.pause()
+                flash(L("已暂停", "Paused"))
+            } else {
+                p.play()
+                flash(L("播放", "Playing"))
+            }
+            return
+        }
+        let js = """
+        (function () {
+          var vs = document.querySelectorAll('video');
+          var found = false;
+          for (var i = 0; i < vs.length; i++) {
+            var v = vs[i];
+            try {
+              if (v.paused || v.ended) {
+                var pr = v.play();
+                if (pr && typeof pr.catch === 'function') pr.catch(function () {});
+              } else {
+                v.pause();
+              }
+              found = true;
+            } catch (e) {}
+          }
+          if (!found) {
+            try {
+              var target = document.activeElement || document.body || document.documentElement;
+              var opts = { key: ' ', code: 'Space', keyCode: 32, which: 32, bubbles: true, cancelable: true };
+              target.dispatchEvent(new KeyboardEvent('keydown', opts));
+              target.dispatchEvent(new KeyboardEvent('keyup', opts));
+            } catch (e) {}
+          }
+          return found;
+        })()
+        """
+        evaluateInAllFrames(js)
+        flash(L("播放/暂停", "Play/Pause"))
+    }
+
+    func stepLocalVideo(by seconds: Double) {
+        guard let p = player else { return }
+        let current = p.currentTime().seconds
+        guard current.isFinite else { return }
+        var target = current + seconds
+        if let item = p.currentItem {
+            let duration = item.duration.seconds
+            if duration.isFinite && duration > 0 {
+                target = min(max(0, target), max(0, duration - 0.05))
+            } else {
+                target = max(0, target)
+            }
+        } else {
+            target = max(0, target)
+        }
+        let time = CMTime(seconds: target, preferredTimescale: 600)
+        p.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func dispatchArrow(forward: Bool) {
+        let key = forward ? "ArrowDown" : "ArrowUp"
+        let keyCode = forward ? 40 : 38
+        let js = """
+        (function () {
+          var key = '\(key)';
+          var code = \(keyCode);
+          function fire(target) {
+            if (!target) return;
+            try {
+              var opts = { key: key, code: key, keyCode: code, which: code, bubbles: true, cancelable: true };
+              target.dispatchEvent(new KeyboardEvent('keydown', opts));
+              target.dispatchEvent(new KeyboardEvent('keyup', opts));
+            } catch (e) {}
+          }
+          var target = document.activeElement || document.body || document.documentElement;
+          if (target && target.tagName && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+            target = document.body || document.documentElement;
+          }
+          fire(target);
+          return true;
+        })()
+        """
+        evaluateInAllFrames(js)
+    }
+
+    func scrollWebPage(byFraction fraction: Double) {
+        let js = "window.scrollBy({ top: Math.round(window.innerHeight * \(String(format: "%.2f", fraction))), behavior: 'smooth' })"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func seekWebVideos(by seconds: Double) {
+        let delta = String(format: "%.1f", seconds)
+        let js = """
+        (function () {
+          var delta = \(delta);
+          var vs = document.querySelectorAll('video');
+          var count = 0;
+          for (var i = 0; i < vs.length; i++) {
+            var v = vs[i];
+            try {
+              if (!v || !isFinite(v.currentTime)) continue;
+              var maxTime = (isFinite(v.duration) && v.duration > 0) ? v.duration - 0.1 : 1e9;
+              v.currentTime = Math.max(0, Math.min(maxTime, v.currentTime + delta));
+              count++;
+            } catch (e) {}
+          }
+          return count;
+        })()
+        """
+        evaluateInAllFrames(js)
+    }
+
+    func nextItem() {
+        if case .video = currentSource, player != nil {
+            stepLocalVideo(by: 10)
+            flash(L("快进 10 秒", "Forward 10s"))
+            return
+        }
+        if case .novel = currentSource {
+            webView?.evaluateJavaScript("window.__stealthNovelPage && window.__stealthNovelPage(1)", completionHandler: nil)
+            flash(L("下一页", "Next Page"))
+            return
+        }
+        switch sceneMode {
+        case .video:
+            seekWebVideos(by: 10)
+            flash(L("快进 10 秒", "Forward 10s"))
+        case .novel:
+            scrollWebPage(byFraction: 0.82)
+            flash(L("下一页", "Next Page"))
+        case .news:
+            scrollWebPage(byFraction: 0.72)
+            flash(L("向下滚动", "Scroll Down"))
+        case .shortVideo:
+            dispatchArrow(forward: true)
+            flash(L("下一条", "Next"))
+        }
+    }
+
+    func prevItem() {
+        if case .video = currentSource, player != nil {
+            stepLocalVideo(by: -10)
+            flash(L("快退 10 秒", "Rewind 10s"))
+            return
+        }
+        if case .novel = currentSource {
+            webView?.evaluateJavaScript("window.__stealthNovelPage && window.__stealthNovelPage(-1)", completionHandler: nil)
+            flash(L("上一页", "Previous Page"))
+            return
+        }
+        switch sceneMode {
+        case .video:
+            seekWebVideos(by: -10)
+            flash(L("快退 10 秒", "Rewind 10s"))
+        case .novel:
+            scrollWebPage(byFraction: -0.82)
+            flash(L("上一页", "Previous Page"))
+        case .news:
+            scrollWebPage(byFraction: -0.72)
+            flash(L("向上滚动", "Scroll Up"))
+        case .shortVideo:
+            dispatchArrow(forward: false)
+            flash(L("上一条", "Previous"))
+        }
+    }
+
+    // MARK: 菜单动作
+
+    @objc func actionToggleVisibility() { toggleVisibility() }
+    @objc func actionToggleClickThrough() { toggleClickThrough() }
+    @objc func actionToggleMute() { toggleMute() }
+    @objc func actionToggleGhost() { toggleGhost() }
+    @objc func actionSetDisplayMode(_ sender: NSMenuItem) { setDisplayMode(sender.tag) }
+    @objc func actionSetLanguage(_ sender: NSMenuItem) { setLanguageMode(sender.tag) }
+    @objc func actionSetSceneMode(_ sender: NSMenuItem) {
+        guard let mode = SceneMode(rawValue: sender.tag) else { return }
+        setSceneMode(mode)
+    }
+    @objc func actionSetNewsRefreshInterval(_ sender: NSMenuItem) { setNewsRefreshInterval(sender.tag) }
+    @objc func actionToggleScreenShareProtection() { toggleScreenShareProtection() }
+    @objc func actionTogglePlayPause() { togglePlayPause() }
+    @objc func actionNextItem() { nextItem() }
+    @objc func actionPrevItem() { prevItem() }
+    @objc func actionToggleLoginMode() { toggleLoginMode() }
+    @objc func actionSetLineMode(_ sender: NSMenuItem) { setLineMode(sender.tag) }
+    @objc func actionToggleSmartFocus() { toggleSmartFocus() }
+    @objc func actionToggleAutoFitAspect() { toggleAutoFitAspect() }
+    @objc func actionOpacityUp() { stepOpacity(kOpacityStep) }
+    @objc func actionOpacityDown() { stepOpacity(-kOpacityStep) }
+    @objc func actionSetOpacityPercent(_ sender: NSMenuItem) { setOpacity(CGFloat(sender.tag) / 100.0) }
+    @objc func actionLoadClipboard() { loadClipboard() }
+    @objc func actionOpenLinkPrompt() { openLinkPrompt() }
+    @objc func actionOpenLocalVideo() { openLocalVideo() }
+    @objc func actionOpenLocalNovel() { openLocalNovelPanel() }
+    @objc func actionReload() { reloadCurrent() }
+
+    @objc func actionResetFrame() {
+        window.setFrame(defaultFrame(for: sceneMode), display: true)
+        positionHandle()
+        saveFrame()
+    }
+
+    @objc func actionGoHome() {
+        showStartPage()
+        window.orderFrontRegardless()
+    }
+
+    @objc func actionQuit() { NSApp.terminate(nil) }
+
+    func reloadCurrent() {
+        switch currentSource {
+        case .web:
+            webView.reload()
+        case .video(let url):
+            playLocalVideo(url)
+        case .novel(let url):
+            openLocalNovel(url)
+        case .none:
+            showStartPage()
+        }
+    }
+
+    // MARK: 输入解析
+
+    func openLinkPrompt() {
+        let alert = NSAlert()
+        alert.messageText = L("打开链接", "Open Link")
+        alert.informativeText = L("粘贴网页链接（抖音分享文案也行）；本地视频请用「打开本地视频…」。", "Paste a web link (Douyin share text also works). For local videos, use \"Open Local Video…\".")
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: L("打开", "Open"))
+        alert.addButton(withTitle: L("取消", "Cancel"))
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
+        field.font = NSFont.systemFont(ofSize: 14)
+        field.placeholderString = "https://www.douyin.com/"
+        if let s = NSPasteboard.general.string(forType: .string) { field.stringValue = s }
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { loadSource(from: text) }
+        }
+    }
+
+    func openLocalVideo() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.movie, .video]
+        panel.message = L("选择要播放的视频（mp4 / mov / m4v）", "Choose a video to play (mp4 / mov / m4v)")
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            playLocalVideo(url)
+        }
+    }
+
+    func loadClipboard() {
+        let board = NSPasteboard.general
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [NSPasteboard.ReadingOptionKey.urlReadingFileURLsOnly: true]) as? [URL],
+           let file = urls.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+            if file.pathExtension.lowercased() == "txt" {
+                openLocalNovel(file)
+            } else {
+                playLocalVideo(file)
+            }
+            return
+        }
+        guard let text = board.string(forType: .string), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            flash(L("剪贴板是空的", "Clipboard is empty"))
+            return
+        }
+        loadSource(from: text)
+    }
+
+    func loadSource(from raw: String) {
+        guard let url = extractFirstURL(from: raw) else {
+            flash(L("没找到链接", "No link found"))
+            return
+        }
+        if url.isFileURL {
+            if url.pathExtension.lowercased() == "txt" {
+                openLocalNovel(url)
+            } else {
+                playLocalVideo(url)
+            }
+        } else if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            loadWeb(url)
+        } else {
+            flash(L("不支持的链接", "Unsupported link"))
+        }
+    }
+
+    func extractFirstURL(from text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let direct = URL(string: trimmed), let scheme = direct.scheme?.lowercased(), ["http", "https", "file"].contains(scheme) {
+            return direct
+        }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        if !trimmed.contains("\n"), FileManager.default.fileExists(atPath: expanded) {
+            return URL(fileURLWithPath: expanded)
+        }
+        let ns = text as NSString
+        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            let matches = detector.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
+            for match in matches {
+                if let url = match.url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                    return url
+                }
+            }
+        }
+        if let regex = try? NSRegularExpression(pattern: "https?://[^\\s<>\"'）】]+", options: []) {
+            let range = NSRange(location: 0, length: ns.length)
+            if let match = regex.firstMatch(in: text, options: [], range: range), let r = Range(match.range, in: text) {
+                var candidate = String(text[r])
+                while let last = candidate.last, ".,;!?)，。；！%".contains(last) { candidate.removeLast() }
+                if let url = URL(string: candidate) { return url }
+            }
+        }
+        return nil
+    }
+
+    // MARK: 内容加载
+
+    func showStartPage() {
+        stopVideo()
+        currentSource = nil
+        showingNotice = true
+        if let wv = webView { wv.isHidden = false }
+        if let url = Bundle.main.url(forResource: "start", withExtension: "html") {
+            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        } else {
+            log("start.html missing in bundle")
+            let fallbackTitle = L("摸鱼播放器", "LazyScout")
+            let fallbackBody = L("start.html 缺失。<br>按 ⌥L 读取剪贴板链接。", "start.html is missing.<br>Press ⌥L to load a link from the clipboard.")
+            webView.loadHTMLString("<html><body style='margin:0;background:rgba(13,15,20,0.62);color:#f5f6f8;font-family:-apple-system,sans-serif'><div style='padding:40px 28px'><h1 style='font-size:24px'>\(fallbackTitle)</h1><p style='color:rgba(255,255,255,0.6);line-height:1.8'>\(fallbackBody)</p></div></body></html>", baseURL: nil)
+        }
+        applyAlpha()
+        applyGhost()
+        refreshNewsAutoRefreshTimer()
+        saveState()
+    }
+
+    func loadWeb(_ url: URL) {
+        stopVideo()
+        currentSource = .web(url)
+        showingNotice = false
+        webView.isHidden = false
+        webView.load(URLRequest(url: url))
+        applyAlpha()
+        saveState()
+        window.orderFrontRegardless()
+        applyGhost()
+        refreshNewsAutoRefreshTimer()
+    }
+
+    func stopVideo() {
+        player?.pause()
+        player = nil
+        ghostTimer?.invalidate()
+        ghostTimer = nil
+        videoOutput = nil
+        videoPreferredTransform = .identity
+        NotificationCenter.default.removeObserver(self, name: AVPlayerItem.didPlayToEndTimeNotification, object: nil)
+        videoView?.playerLayer.player = nil
+        videoView?.playerLayer.isHidden = false
+        videoView?.ghostLayer.isHidden = true
+        videoView?.ghostLayer.contents = nil
+        videoView?.isHidden = true
+    }
+
+    func playLocalVideo(_ url: URL) {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: url.path) else {
+            flash(L("文件不存在", "File not found"))
+            return
+        }
+        let ext = url.pathExtension.lowercased()
+        guard ["mp4", "mov", "m4v"].contains(ext) else {
+            flash(L("只支持 mp4 / mov / m4v", "Only mp4 / mov / m4v are supported"))
+            return
+        }
+        ensureVideoView()
+        guard let videoView = videoView else { return }
+        // 从网页切到本地视频前：暂停页面里所有帧的音视频并卸载页面，避免后台网页继续出声/解码/跑定时器
+        pauseWebMedia()
+        webView.loadHTMLString("", baseURL: nil)
+        ghostFrames.removeAll()
+        webView.isHidden = true
+        videoView.isHidden = false
+        showingNotice = false
+        currentSource = .video(url)
+
+        player?.pause()
+        videoView.playerLayer.player = nil
+        NotificationCenter.default.removeObserver(self, name: AVPlayerItem.didPlayToEndTimeNotification, object: nil)
+
+        let item = AVPlayerItem(url: url)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        output.suppressesPlayerRendering = false
+        item.add(output)
+        videoOutput = output
+        let p = AVPlayer(playerItem: item)
+        p.actionAtItemEnd = .none
+        p.isMuted = muted
+        NotificationCenter.default.addObserver(self, selector: #selector(videoDidEnd(_:)), name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+        player = p
+        videoView.playerLayer.player = p
+        videoPreferredTransform = .identity
+        item.asset.loadTracks(withMediaType: .video) { [weak self] tracks, _ in
+            guard let track = tracks?.first else { return }
+            Task {
+                let transform = (try? await track.load(.preferredTransform)) ?? CGAffineTransform.identity
+                let naturalSize = (try? await track.load(.naturalSize)) ?? .zero
+                DispatchQueue.main.async {
+                    guard let self = self, case .video(let currentURL) = self.currentSource, currentURL == url else { return }
+                    self.videoPreferredTransform = transform
+                    let transformed = naturalSize.applying(transform)
+                    let videoWidth = abs(transformed.width)
+                    let videoHeight = abs(transformed.height)
+                    if videoWidth >= 64, videoHeight >= 64 {
+                        self.fitWindowToAspect(videoWidth / videoHeight)
+                    }
+                }
+            }
+        }
+        p.play()
+
+        applyAlpha()
+        saveState()
+        window.orderFrontRegardless()
+        applyGhost()
+        refreshNewsAutoRefreshTimer()
+    }
+
+    @objc func videoDidEnd(_ note: Notification) {
+        player?.seek(to: .zero)
+        player?.play()
+    }
+
+    // MARK: WKWebView 代理
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        ghostFrames.removeAll()
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        applyGhost()
+        applyMuted()
+        applyWebLanguage()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        applyGhost()
+        applyMuted()
+        applyWebLanguage()
+        if case .novel = currentSource {
+            if !novelContentInjected { injectNovelContent() }
+            applyNovelStyle()
+        }
+        if selftest { selftestSnapshotNow() }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleWebFailure(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleWebFailure(error)
+    }
+
+    func handleWebFailure(_ error: Error) {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        log("web failure: \(ns.localizedDescription)")
+        flash(L("加载失败", "Failed to load"))
+        if selftest && !selftestSnapshotStarted {
+            selftestRecord("webview.load", false, ns.localizedDescription)
+            selftestSnapshotNow()
+        }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            webView.load(URLRequest(url: url))
+        }
+        return nil
+    }
+
+    // MARK: 自检
+
+    func selftestRecord(_ name: String, _ ok: Bool, _ detail: String = "") {
+        selftestChecks.append(["name": name, "ok": ok, "detail": detail])
+    }
+
+    func runSelfTest() {
+        selftestChecks = []
+
+        selftestRecord("window.level", window.level == .floating, "\(window.level.rawValue)")
+        selftestRecord("window.transparent", !window.isOpaque && !window.hasShadow, "opaque=\(window.isOpaque) shadow=\(window.hasShadow)")
+        selftestRecord("window.titlebar", window.titlebarAppearsTransparent, "")
+        selftestRecord("window.spaces", window.collectionBehavior.contains(.canJoinAllSpaces) && window.collectionBehavior.contains(.fullScreenAuxiliary), "\(window.collectionBehavior.rawValue)")
+        selftestRecord("window.clickThrough.default", window.ignoresMouseEvents, "ignores=\(window.ignoresMouseEvents)")
+        selftestRecord("window.frame", window.frame.width >= 200 && window.frame.height >= 200, NSStringFromRect(window.frame))
+        // 外置拖动圆点：左上/右上各一个，独立不抢焦点的小面板，始终接鼠标；跟主窗口位置走；拖动改变主窗口原点
+        positionHandle()
+        let baseFrame = window.frame
+        var handlePlaced = handles.count == 2 && window.ignoresMouseEvents == true
+        for h in handles {
+            let hf = h.panel.frame
+            let anchorX = h.left ? baseFrame.minX : baseFrame.maxX
+            if h.panel.parent !== window || h.panel.ignoresMouseEvents || abs(hf.midX - anchorX) > 1.5 || abs(hf.midY - baseFrame.maxY) > 1.5 {
+                handlePlaced = false
+            }
+        }
+        let handleDetail = handles.map { "\($0.left ? "left" : "right")=\(NSStringFromRect($0.panel.frame))" }.joined(separator: " ")
+        selftestRecord("handle.placement", handlePlaced, "\(handleDetail) window=\(NSStringFromRect(baseFrame))")
+        let originBefore = window.frame.origin
+        moveWindow(by: CGSize(width: -40, height: -30))
+        let movedOrigin = window.frame.origin
+        let movedOK = abs(movedOrigin.x - originBefore.x + 40) < 0.5 && abs(movedOrigin.y - originBefore.y + 30) < 0.5
+        var followsOK = true
+        for h in handles {
+            let hf = h.panel.frame
+            let anchorX = h.left ? window.frame.minX : window.frame.maxX
+            if abs(hf.midX - anchorX) > 1.5 || abs(hf.midY - window.frame.maxY) > 1.5 { followsOK = false }
+        }
+        moveWindow(by: CGSize(width: 40, height: 30))
+        let restoredOK = abs(window.frame.origin.x - originBefore.x) < 0.5 && abs(window.frame.origin.y - originBefore.y) < 0.5
+        selftestRecord("handle.drag", movedOK && followsOK && restoredOK, "moved=\(movedOK) follows=\(followsOK) restored=\(restoredOK)")
+        selftestRecord("webview.ua", (webView.customUserAgent ?? "").contains("Safari/605.1.15"), webView.customUserAgent ?? "nil")
+        selftestRecord("webview.autoplay", webView.configuration.mediaTypesRequiringUserActionForPlayback.isEmpty, "\(webView.configuration.mediaTypesRequiringUserActionForPlayback)")
+        selftestRecord("bundle.startPage", Bundle.main.url(forResource: "start", withExtension: "html") != nil, Bundle.main.resourcePath ?? "nil")
+        selftestRecord("bundle.novelPage", Bundle.main.url(forResource: "novel", withExtension: "html") != nil, Bundle.main.resourcePath ?? "nil")
+
+        // 鼠标穿透切换
+        setClickThrough(false, announce: false)
+        let interactiveOK = window.ignoresMouseEvents == false
+        setClickThrough(true, announce: false)
+        let passThroughOK = window.ignoresMouseEvents == true
+        selftestRecord("clickThrough.toggle", interactiveOK && passThroughOK, "off=\(interactiveOK) on=\(passThroughOK)")
+
+        // 静音开关（默认静音，防止摸鱼时突然出声）
+        selftestRecord("mute.default", muted == kDefaultMuted, "muted=\(muted)")
+        let savedMuted = muted
+        setMuted(false, announce: false)
+        let unmutedOK = muted == false
+        setMuted(true, announce: false)
+        let mutedOK = muted == true
+        selftestRecord("mute.toggle", unmutedOK && mutedOK, "off=\(unmutedOK) on=\(mutedOK)")
+        muted = savedMuted
+        applyMuted()
+
+        // 防投屏 / 防录屏隐身
+        let shareDefaultOK = window.sharingType == NSWindow.SharingType.none
+            && handles.allSatisfy { $0.panel.sharingType == NSWindow.SharingType.none }
+            && (hudPanel?.sharingType == NSWindow.SharingType.none)
+        let savedHideFromScreenShare = hideFromScreenShare
+        hideFromScreenShare = false
+        applyScreenShareProtection()
+        let shareReadOnlyOK = window.sharingType == NSWindow.SharingType.readOnly
+            && handles.allSatisfy { $0.panel.sharingType == NSWindow.SharingType.readOnly }
+            && (hudPanel?.sharingType == NSWindow.SharingType.readOnly)
+        hideFromScreenShare = savedHideFromScreenShare
+        applyScreenShareProtection()
+        let shareRestoredOK = window.sharingType == (savedHideFromScreenShare ? NSWindow.SharingType.none : NSWindow.SharingType.readOnly)
+        selftestRecord("window.screenShareProtection", shareDefaultOK && shareReadOnlyOK && shareRestoredOK, "default=\(shareDefaultOK) readOnly=\(shareReadOnlyOK) restored=\(shareRestoredOK)")
+
+        // 魔术布（三档显示模式：0 原色 1 线稿 2 灰度隐身）
+        selftestRecord("ghost.default", displayMode == kDefaultDisplayMode, "displayMode=\(displayMode)")
+        let savedDisplayMode = displayMode
+        setDisplayMode(0, announce: false)
+        let modeOff = displayMode == 0
+        setDisplayMode(1, announce: false)
+        let modeLine = displayMode == 1
+        setDisplayMode(2, announce: false)
+        let modeGray = displayMode == 2
+        selftestRecord("ghost.toggle", modeOff && modeLine && modeGray, "off=\(modeOff) line=\(modeLine) gray=\(modeGray)")
+        setDisplayMode(1, announce: false)
+        cycleDisplayMode(announce: false)
+        let cycleToGray = displayMode == 2
+        cycleDisplayMode(announce: false)
+        let cycleToColor = displayMode == 0
+        cycleDisplayMode(announce: false)
+        let cycleToLine = displayMode == 1
+        selftestRecord("displayMode.cycle", cycleToGray && cycleToColor && cycleToLine, "line->gray=\(cycleToGray) gray->color=\(cycleToColor) color->line=\(cycleToLine)")
+        displayMode = savedDisplayMode
+        applyGhost()
+        let savedLineMode = lineMode
+        setLineMode(1)
+        let darkLineOK = ghostLineColor() < 0.1
+        setLineMode(2)
+        let lightLineOK = ghostLineColor() > 0.9
+        lineMode = savedLineMode
+        applyGhost()
+        updateMenuStates()
+        selftestRecord("ghost.lineColor", darkLineOK && lightLineOK, "dark=\(darkLineOK) light=\(lightLineOK)")
+
+        // 中英文双语切换：分别切到中文 / English 验证 isEnglishUI 与 L，再还原 languageMode
+        let savedLanguageMode = languageMode
+        languageMode = 1
+        let zhUI = !isEnglishUI() && L("线稿", "Sketch") == "线稿"
+        languageMode = 2
+        let enUI = isEnglishUI() && L("线稿", "Sketch") == "Sketch"
+        languageMode = savedLanguageMode
+        selftestRecord("i18n.switch", zhUI && enUI, "zh=\(zhUI) en=\(enUI)")
+
+        // 智能聚焦：默认开关、切换与真实比例自适应（纯计算方法，不依赖窗口实际 resize）
+        selftestRecord("smartFocus.default", smartFocus == true && autoFitAspect == true, "smartFocus=\(smartFocus) autoFitAspect=\(autoFitAspect)")
+        let savedSmartFocus = smartFocus
+        let savedAutoFitAspect = autoFitAspect
+        setSmartFocus(false, announce: false)
+        let focusOffOK = smartFocus == false
+        setSmartFocus(true, announce: false)
+        let focusOnOK = smartFocus == true
+        setAutoFitAspect(false, announce: false)
+        let fitOffOK = autoFitAspect == false
+        setAutoFitAspect(true, announce: false)
+        let fitOnOK = autoFitAspect == true
+        if smartFocus != savedSmartFocus { setSmartFocus(savedSmartFocus, announce: false) }
+        if autoFitAspect != savedAutoFitAspect { setAutoFitAspect(savedAutoFitAspect, announce: false) }
+        selftestRecord("smartFocus.toggle", focusOffOK && focusOnOK && fitOffOK && fitOnOK, "focusOff=\(focusOffOK) focusOn=\(focusOnOK) fitOff=\(fitOffOK) fitOn=\(fitOnOK)")
+        let visibleScreen = NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let fitBase = NSRect(x: 200, y: 120, width: 520, height: 293)
+        let fitAspects: [(CGFloat, String)] = [(16.0 / 9.0, "16:9"), (9.0 / 16.0, "9:16"), (21.0 / 9.0, "21:9")]
+        var aspectFitOK = true
+        var aspectFitDetail: [String] = []
+        for (aspect, label) in fitAspects {
+            let fitted = computeFittedFrame(current: fitBase, aspect: aspect, visibleScreen: visibleScreen)
+            let ratio = fitted.height > 0 ? fitted.width / fitted.height : 0
+            let error = abs(ratio - aspect)
+            let inside = fitted.minX >= visibleScreen.minX - 0.5
+                && fitted.maxX <= visibleScreen.maxX + 0.5
+                && fitted.minY >= visibleScreen.minY - 0.5
+                && fitted.maxY <= visibleScreen.maxY + 0.5
+            if error >= 0.03 || !inside { aspectFitOK = false }
+            aspectFitDetail.append("\(label)=\(Int(fitted.width))x\(Int(fitted.height)) err=\(String(format: "%.3f", error)) inside=\(inside)")
+        }
+        selftestRecord("smartFocus.aspectFit", aspectFitOK, aspectFitDetail.joined(separator: " "))
+
+        // 场景模式：默认尺寸比例、默认参数与各场景独立记忆
+        let savedSceneMode = sceneMode
+        let savedSceneOpacity = opacity
+        let savedSceneDisplay = displayMode
+        let savedSceneFrame = window.frame
+        selftestSceneFrames = [:]
+        selftestSceneOpacity = [:]
+        selftestSceneDisplayMode = [:]
+        setSceneMode(.shortVideo, announce: false)
+        let shortFrame = window.frame
+        let shortOpacity = opacity
+        let shortDisplay = displayMode
+        setSceneMode(.video, announce: false)
+        let videoFrame = window.frame
+        let videoOpacity = opacity
+        let videoDisplay = displayMode
+        setSceneMode(.novel, announce: false)
+        let novelOpacity = opacity
+        let novelDisplay = displayMode
+        setSceneMode(.news, announce: false)
+        let newsFrame = window.frame
+        let newsOpacity = opacity
+        let newsDisplay = displayMode
+        setSceneMode(.video, announce: false)
+        setOpacity(0.70, quiet: true)
+        setDisplayMode(0, announce: false)
+        let changedVideoOpacity = opacity
+        let changedVideoDisplay = displayMode
+        setSceneMode(.shortVideo, announce: false)
+        setSceneMode(.video, announce: false)
+        let sceneMemoryRestored = abs(opacity - changedVideoOpacity) < 0.0001 && displayMode == changedVideoDisplay
+        let defaultSizesOK = SceneMode.shortVideo.defaultSize == CGSize(width: 380, height: 644)
+            && SceneMode.video.defaultSize == CGSize(width: 520, height: 293)
+            && SceneMode.novel.defaultSize == CGSize(width: 420, height: 260)
+            && SceneMode.news.defaultSize == CGSize(width: 460, height: 520)
+        let sizeRatioOK = videoFrame.width > videoFrame.height && shortFrame.height > shortFrame.width && defaultSizesOK
+        let sceneParamsOK = abs(shortOpacity - 0.25) < 0.0001 && shortDisplay == 1
+            && abs(videoOpacity - 0.35) < 0.0001 && videoDisplay == 2
+            && abs(novelOpacity - 0.55) < 0.0001 && novelDisplay == 0
+            && abs(newsOpacity - 0.45) < 0.0001 && newsDisplay == 0
+            && newsFrame.width > 0 && newsFrame.height > 0
+        setSceneMode(.shortVideo, announce: false)
+        selftestRecord("sceneMode.switch", sizeRatioOK && sceneParamsOK && sceneMemoryRestored, "size=\(sizeRatioOK) params=\(sceneParamsOK) memory=\(sceneMemoryRestored)")
+        sceneMode = savedSceneMode
+        opacity = savedSceneOpacity
+        displayMode = savedSceneDisplay
+        window.setFrame(savedSceneFrame, display: false)
+        positionHandle()
+        applyGhost()
+        applyClickThrough()
+        applyAlpha()
+        updateMenuStates()
+        selftestSceneFrames = [:]
+        selftestSceneOpacity = [:]
+        selftestSceneDisplayMode = [:]
+
+        // 登录模式：一次切到原色+可点击+不透明，再切回原状态（显示模式为三档 Int）
+        let preDisplayMode = displayMode
+        let preClick = clickThrough
+        let preOpacity = opacity
+        toggleLoginMode()
+        let loginOnOK = displayMode == 0 && !clickThrough && opacity == 1.0 && loginModeActive
+        toggleLoginMode()
+        let loginOffOK = displayMode == preDisplayMode && clickThrough == preClick && opacity == preOpacity && !loginModeActive
+        selftestRecord("loginMode.toggle", loginOnOK && loginOffOK, "on=\(loginOnOK) off=\(loginOffOK)")
+        // 兜底：以登录态启动（tag 未标记）时，⌥⇧B 进出后必须回到默认摸鱼态，不能一直是原色不透明
+        displayMode = 0
+        clickThrough = false
+        opacity = 1.0
+        loginModeActive = false
+        toggleLoginMode()
+        let fallbackEnterOK = displayMode == 0 && !clickThrough && opacity == 1.0 && loginModeActive
+        toggleLoginMode()
+        let fallbackExitOK = displayMode == kDefaultDisplayMode && clickThrough && abs(opacity - kDefaultOpacity) < 0.0001 && !loginModeActive
+        selftestRecord("loginMode.fallback", fallbackEnterOK && fallbackExitOK, "enter=\(fallbackEnterOK) exit=\(fallbackExitOK)")
+        displayMode = preDisplayMode
+        clickThrough = preClick
+        opacity = preOpacity
+        applyGhost()
+        applyClickThrough()
+        applyAlpha()
+        updateMenuStates()
+
+        // 透明度钳制与窗口 alpha 语义
+        let savedOpacity = opacity
+        let savedNotice = showingNotice
+        showingNotice = false
+        setOpacity(0.3, quiet: true)
+        let alphaOK = abs(opacity - 0.3) < 0.0001 && abs(window.alphaValue - 0.3) < 0.0001
+        setOpacity(0.01, quiet: true)
+        let minOK = abs(opacity - 0.05) < 0.0001
+        setOpacity(9.0, quiet: true)
+        let maxOK = abs(opacity - 1.0) < 0.0001
+        showingNotice = true
+        applyAlpha()
+        let noticeOK = abs(window.alphaValue - kNoticeAlpha) < 0.0001
+        selftestRecord("opacity.clamp", alphaOK && minOK && maxOK && noticeOK, "alpha=\(alphaOK) min=\(minOK) max=\(maxOK) notice=\(noticeOK)")
+        showingNotice = savedNotice
+        opacity = savedOpacity
+        applyAlpha()
+        saveState()
+
+        // 新闻定时刷新状态切换（自检模式下不真正启动 Timer）
+        let savedNewsInterval = newsRefreshInterval
+        setNewsRefreshInterval(60, announce: false)
+        let newsOnOK = newsRefreshInterval == 60
+        setNewsRefreshInterval(0, announce: false)
+        let newsOffOK = newsRefreshInterval == 0 && newsAutoRefreshTimer == nil
+        selftestRecord("news.autoRefresh", newsOnOK && newsOffOK, "on=\(newsOnOK) off=\(newsOffOK)")
+        newsRefreshInterval = savedNewsInterval
+
+        // 本地小说编码自动识别：UTF-8 与 GB18030 样本都必须无乱码
+        let novelSample = "第一章 摸鱼测试\n这是一段中文小说，包含标点符号。"
+        let utf8Sample = novelSample.data(using: .utf8) ?? Data()
+        let gb18030Encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        let gb18030Sample = novelSample.data(using: gb18030Encoding) ?? Data()
+        let utf8DecodedOK = decodeNovelData(utf8Sample) == novelSample
+        let gbDecodedOK = !gb18030Sample.isEmpty && decodeNovelData(gb18030Sample) == novelSample
+        selftestRecord("novel.decode", utf8DecodedOK && gbDecodedOK, "utf8=\(utf8DecodedOK) gb18030=\(gbDecodedOK)")
+
+        // 链接抽取
+        let sample = "7.53 复制打开抖音，看看【某人的作品】 https://v.douyin.com/AbCdEf/ 复制此链接，打开Dou音搜索，直接观看视频！"
+        let extracted = extractFirstURL(from: sample)?.absoluteString ?? "nil"
+        selftestRecord("url.extract.douyin", extracted == "https://v.douyin.com/AbCdEf/", extracted)
+        let direct = extractFirstURL(from: "https://www.douyin.com/")?.absoluteString ?? "nil"
+        selftestRecord("url.extract.direct", direct == "https://www.douyin.com/", direct)
+        selftestRecord("url.extract.none", extractFirstURL(from: "没有链接的一段文字") == nil, "")
+
+        // 热键注册
+        selftestRecord("hotkey.handler", hotKeyHandlerStatus == noErr, "\(hotKeyHandlerStatus)")
+        for (name, status) in hotKeyStatus {
+            let ok = status == noErr || status == OSStatus(-9878) // -9878: 已被其他实例占用
+            selftestRecord("hotkey.\(name)", ok, "\(status)")
+        }
+        let requiredHotKeys = ["showHide", "clickThrough", "opacityDown", "opacityUp", "clipboard", "mute", "ghost", "loginMode", "playPause", "prevItem", "nextItem", "scene1", "scene2", "scene3", "scene4", "smartFocus"]
+        let recordedHotKeyNames = Set(hotKeyStatus.map { $0.name })
+        let allHotKeysPresent = requiredHotKeys.allSatisfy { recordedHotKeyNames.contains($0) }
+        let allHotKeysOK = hotKeyStatus.allSatisfy { $0.status == noErr || $0.status == OSStatus(-9878) }
+        selftestRecord("hotkey.required", allHotKeysPresent && allHotKeysOK, "present=\(allHotKeysPresent) ok=\(allHotKeysOK)")
+
+        // 窗口放到屏幕外，加载首页后截图
+        let frame = defaultFrame()
+        window.setFrame(NSRect(x: -4000, y: -4000, width: frame.width, height: frame.height), display: false)
+        window.orderFrontRegardless()
+        showStartPage()
+
+        let fallback = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.selftestSnapshotStarted else { return }
+            self.selftestRecord("webview.load", false, "timeout waiting for start page")
+            self.selftestSnapshotNow()
+        }
+        selftestFallbackWork = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: fallback)
+    }
+
+    func selftestSnapshotNow() {
+        guard selftest, !selftestSnapshotStarted else { return }
+        selftestSnapshotStarted = true
+        selftestFallbackWork?.cancel()
+        selftestRecord("webview.load", true, webView.url?.absoluteString ?? "")
+        // 在首页上强行打开一次线稿滤镜，验证网页内容层的魔术布链路真的生效。
+        webView.evaluateJavaScript("window.__stealthGhost ? window.__stealthGhost(true, 0.07) : 'missing'") { [weak self] result, error in
+            DispatchQueue.main.async {
+                let value = (result as? Bool) == true || (result as? String) == "true"
+                self?.selftestRecord("ghost.web", value, error?.localizedDescription ?? "\(result ?? "nil")")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                    self?.takeSelftestSnapshot()
+                }
+            }
+        }
+    }
+
+    func takeSelftestSnapshot() {
+        let config = WKSnapshotConfiguration()
+        webView.takeSnapshot(with: config) { [weak self] image, error in
+            DispatchQueue.main.async {
+                self?.finishSelftest(image: image, error: error)
+            }
+        }
+    }
+
+    func finishSelftest(image: NSImage?, error: Error?) {
+        var snapshotInfo: [String: Any] = [:]
+        if let image = image, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let width = cgImage.width
+            let height = cgImage.height
+            let bytesPerRow = width * 4
+            var buffer = [UInt8](repeating: 0, count: height * bytesPerRow)
+            if let context = CGContext(data: &buffer, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+                var nonClear = 0
+                var bright = 0
+                for index in stride(from: 0, to: buffer.count, by: 4) {
+                    let alpha = Int(buffer[index + 3])
+                    if alpha > 8 { nonClear += 1 }
+                    let luma = Int(buffer[index]) + Int(buffer[index + 1]) + Int(buffer[index + 2])
+                    if luma > 300 && alpha > 200 { bright += 1 }
+                }
+                let total = width * height
+                let coverage = total > 0 ? Double(nonClear) / Double(total) : 0
+                let pngData = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
+                var pngBytes = 0
+                if let data = pngData {
+                    pngBytes = data.count
+                    do {
+                        try FileManager.default.createDirectory(atPath: (selftestSnapshotPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                        try data.write(to: URL(fileURLWithPath: selftestSnapshotPath))
+                    } catch {
+                        log("snapshot write failed: \(error)")
+                    }
+                }
+                snapshotInfo = ["path": selftestSnapshotPath, "width": width, "height": height, "bytes": pngBytes, "nonClear": coverage, "bright": bright]
+                selftestRecord("snapshot.rendered", pngBytes > 3000, "\(pngBytes) bytes, \(width)x\(height)")
+                selftestRecord("snapshot.coverage", coverage > 0.02, String(format: "nonClear=%.3f bright=%d", coverage, bright))
+            } else {
+                selftestRecord("snapshot.rendered", false, "CGContext failed")
+            }
+        } else {
+            selftestRecord("snapshot.rendered", false, error?.localizedDescription ?? "no image")
+        }
+
+        let ok = selftestChecks.allSatisfy { ($0["ok"] as? Bool) == true }
+        let report: [String: Any] = [
+            "ok": ok,
+            "checks": selftestChecks,
+            "snapshot": snapshotInfo,
+            "hotkeys": hotKeyStatus.map { ["name": $0.name, "status": Int($0.status)] },
+            "window": ["frame": NSStringFromRect(window.frame), "alpha": Double(window.alphaValue), "level": Int(window.level.rawValue)],
+            "timestamp": ISO8601DateFormatter().string(from: Date())
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: URL(fileURLWithPath: selftestReportPath))
+        }
+        for check in selftestChecks {
+            let passed = (check["ok"] as? Bool) == true
+            log("\(passed ? "PASS" : "FAIL") \(check["name"] ?? "?") \(check["detail"] ?? "")")
+        }
+        log("SELFTEST \(ok ? "PASS" : "FAIL") report=\(selftestReportPath) snapshot=\(selftestSnapshotPath)")
+        exit(ok ? 0 : 1)
+    }
+}
+
+// MARK: - 入口
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

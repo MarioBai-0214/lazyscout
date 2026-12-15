@@ -1,0 +1,1061 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>摸鱼播放器</title>
+<style>
+  *,
+  *::before,
+  *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  body {
+    --ink: rgba(238, 242, 247, 0.92);
+    --soft: rgba(238, 242, 247, 0.44);
+    --faint: rgba(238, 242, 247, 0.18);
+    --pad-x: 28px;
+    color: var(--ink);
+    font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+    font-weight: 300;
+    font-size: 15px;
+    letter-spacing: 0.015em;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  body[data-theme="dark"] {
+    --ink: rgba(238, 242, 247, 0.92);
+    --soft: rgba(238, 242, 247, 0.44);
+    --faint: rgba(238, 242, 247, 0.18);
+  }
+  body[data-theme="light"] {
+    --ink: rgba(22, 25, 32, 0.92);
+    --soft: rgba(22, 25, 32, 0.5);
+    --faint: rgba(22, 25, 32, 0.16);
+  }
+
+  body[data-skin="plain"] {
+    font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+    font-weight: 300;
+    font-size: 15px;
+    letter-spacing: 0.015em;
+    --pad-x: 28px;
+  }
+  body[data-skin="log"] {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-weight: 400;
+    font-size: 12px;
+    letter-spacing: 0;
+    --pad-x: 18px;
+  }
+  body[data-skin="log"][data-theme="dark"] {
+    --ink: rgba(214, 224, 232, 0.9);
+    --soft: rgba(214, 224, 232, 0.42);
+    --faint: rgba(214, 224, 232, 0.16);
+  }
+  body[data-skin="log"][data-theme="light"] {
+    --ink: rgba(30, 34, 40, 0.9);
+    --soft: rgba(30, 34, 40, 0.46);
+    --faint: rgba(30, 34, 40, 0.14);
+  }
+
+  ::selection {
+    background: rgba(130, 165, 220, 0.3);
+  }
+
+  #scroller {
+    position: fixed;
+    inset: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    background: transparent;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    color: var(--ink);
+  }
+
+  #inner {
+    box-sizing: border-box;
+    min-height: 100%;
+    padding: 26px 0 28px; /* 顶部 26px 避开 24pt 拖动条 */
+  }
+
+  #dochead {
+    height: 26px;
+    padding: 0 var(--pad-x);
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    white-space: nowrap;
+    color: var(--soft);
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: 0.08em;
+  }
+  #doctitle {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* 宿主在小说场景注入的隐身样式会把 #scroller * 统一成正文色，这里保住标题的克制弱化色 */
+  html body #scroller #dochead,
+  html body #scroller #dochead #doctitle {
+    color: var(--soft) !important;
+  }
+  body[data-skin="log"] #dochead {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    letter-spacing: 0;
+  }
+  body[data-skin="log"] #doctitle::before {
+    content: "// ";
+    opacity: 0.55;
+  }
+
+  #topSpacer,
+  #bottomSpacer {
+    height: 0;
+  }
+
+  #content {
+    padding: 0 var(--pad-x);
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .sec {
+    display: block;
+    margin: 0;
+    padding: 0;
+  }
+
+  .p {
+    margin: 0;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  body[data-skin="plain"] .p {
+    font-size: 15px;
+    font-weight: 300;
+    line-height: 1.85;
+    text-indent: 2em;
+    text-align: justify;
+    padding-bottom: 0.55em;
+  }
+  body[data-skin="log"] .p {
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.72;
+    text-indent: 0;
+    text-align: left;
+    padding-bottom: 0.3em;
+  }
+  body[data-skin="log"] .p::before {
+    content: attr(data-log) " ";
+    opacity: 0.32;
+    font-weight: 400;
+    white-space: pre;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  #statusbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 10;
+    margin: 0;
+    padding: 0 var(--pad-x) 5px;
+    pointer-events: none;
+    background: transparent;
+    color: var(--soft);
+    font-size: 10px;
+    line-height: 1.3;
+    letter-spacing: 0.04em;
+    opacity: 0;
+    transition: opacity 0.2s ease;
+  }
+  body.loaded #statusbar {
+    opacity: 0.62;
+  }
+  body[data-skin="log"] #statusbar {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: 0;
+  }
+  #progressline {
+    height: 1px;
+    margin-bottom: 4px;
+    background: var(--faint);
+    overflow: hidden;
+  }
+  #progressfill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--soft);
+    transform: scaleX(0);
+    transform-origin: 0 50%;
+  }
+  #statusrow {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 13px;
+  }
+  #statustext {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #automark {
+    flex: none;
+    display: none;
+    opacity: 0.85;
+    white-space: nowrap;
+  }
+  body.auto #automark {
+    display: inline-block;
+  }
+  .am-log { display: none; }
+  body[data-skin="log"] .am-log { display: inline; }
+  body[data-skin="log"] .am-plain { display: none; }
+
+  #probe {
+    position: fixed;
+    left: -9999px;
+    top: 0;
+    width: 300px;
+    visibility: hidden;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body data-skin="plain" data-theme="dark">
+  <div id="scroller">
+    <div id="inner">
+      <header id="dochead"><span id="doctitle"></span></header>
+      <div id="topSpacer"></div>
+      <div id="content"></div>
+      <div id="bottomSpacer"></div>
+    </div>
+  </div>
+
+  <div id="statusbar" aria-hidden="true">
+    <div id="progressline"><span id="progressfill"></span></div>
+    <div id="statusrow">
+      <span id="statustext"></span>
+      <span id="automark">
+        <span class="am am-plain" id="amplain">▸ 自动滚屏</span>
+        <span class="am am-log">[AUTO]</span>
+      </span>
+    </div>
+  </div>
+
+  <div id="probe" aria-hidden="true"><p class="p">测Ag</p></div>
+
+  <script>
+  (function () {
+    'use strict';
+
+    var PAD_TOP = 26;          // 顶部避开 24pt 拖动条
+    var HEADER_H = 26;         // 标题占位（固定高度，便于滚动高度计算）
+    var BASE_TOP = PAD_TOP + HEADER_H; // 正文起点（文档坐标）
+    var REPORT_THROTTLE = 450; // ms
+    var AUTO_SPEED = 24;       // px/s
+    var PAGE_FACTOR = 0.82;
+    var SECTION_MAX_PARAS = 36;
+    var SECTION_MAX_CHARS = 1800;
+
+    var I18N = {
+      zh: { appName: '摸鱼播放器', autoPlain: '▸ 自动滚屏' },
+      en: { appName: 'LazyScout', autoPlain: '▸ Auto-scroll' }
+    };
+    var currentLang = normalizeLang(navigator.language || 'zh');
+
+    var scroller = document.getElementById('scroller');
+    var docTitleEl = document.getElementById('doctitle');
+    var content = document.getElementById('content');
+    var topSpacer = document.getElementById('topSpacer');
+    var bottomSpacer = document.getElementById('bottomSpacer');
+    var statusTextEl = document.getElementById('statustext');
+    var progressFill = document.getElementById('progressfill');
+    var autoPlainEl = document.getElementById('amplain');
+    var probeP = document.querySelector('#probe p.p');
+
+    var state = {
+      title: '',
+      isDark: true,
+      logStyle: false,
+      loaded: false,
+      auto: false
+    };
+
+    var paras = [];       // 段落纯文本
+    var metaCjk = [];     // 每段宽字符个数（用于高度估算）
+    var metaOther = [];   // 每段窄字符个数
+    var sections = [];    // { start, count, est, h, measured }
+    var metrics = null;   // { fs, lh, gap, cw }
+    var mountedStart = -1;
+    var mountedEnd = -1;
+
+    var lastStatusText = '';
+    var lastPosted = 0;
+    var reportTimer = 0;
+    var scrollRaf = 0;
+    var animId = 0;
+    var autoId = 0;
+    var autoPos = 0;
+    var autoLast = 0;
+    var resizeTimer = 0;
+
+    function clamp(v, lo, hi) {
+      return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    function normalizeLang(lang) {
+      var v = String(lang == null ? '' : lang).toLowerCase();
+      return v.indexOf('zh') === 0 ? 'zh' : 'en';
+    }
+
+    function two(n) {
+      return n < 10 ? '0' + n : '' + n;
+    }
+
+    function formatPercent(ratio) {
+      return (ratio * 100).toFixed(1) + '%';
+    }
+
+    // 伪日志前缀：确定性时间戳 + 级别，仅通过 CSS ::before 展示，不进入原文
+    function logPrefix(idx) {
+      var t = (9 * 3600 + 41 * 60 + 7 + idx * 7) % 86400;
+      var hh = Math.floor(t / 3600);
+      var mm = Math.floor((t % 3600) / 60);
+      var ss = t % 60;
+      var level = (idx % 29 === 0) ? 'DEBUG' : (idx % 53 === 0 ? 'WARN' : 'INFO');
+      return '[' + two(hh) + ':' + two(mm) + ':' + two(ss) + '] [' + level + ']';
+    }
+
+    function applyStyleAttrs() {
+      document.body.dataset.theme = state.isDark ? 'dark' : 'light';
+      document.body.dataset.skin = state.logStyle ? 'log' : 'plain';
+    }
+
+    function currentRatio() {
+      var maxS = scroller.scrollHeight - scroller.clientHeight;
+      if (maxS <= 0) return 0;
+      var r = scroller.scrollTop / maxS;
+      if (!isFinite(r)) return 0;
+      return clamp(r, 0, 1);
+    }
+
+    function maxScroll() {
+      var m = scroller.scrollHeight - scroller.clientHeight;
+      return m > 0 ? m : 0;
+    }
+
+    function postProgress(ratio) {
+      var percent = +(ratio * 100).toFixed(1);
+      try {
+        window.webkit?.messageHandlers?.novelProgress?.postMessage({
+          ratio: ratio,
+          percent: percent
+        });
+      } catch (e) {}
+    }
+
+    function updateProgressUI(ratio) {
+      ratio = clamp(ratio, 0, 1);
+      progressFill.style.transform = 'scaleX(' + ratio.toFixed(5) + ')';
+      var text = state.title
+        ? (state.title + ' · ' + formatPercent(ratio))
+        : formatPercent(ratio);
+      if (text !== lastStatusText) {
+        lastStatusText = text;
+        statusTextEl.textContent = text;
+      }
+    }
+
+    function sendReport() {
+      if (reportTimer) {
+        clearTimeout(reportTimer);
+        reportTimer = 0;
+      }
+      lastPosted = performance.now();
+      var r = currentRatio();
+      updateProgressUI(r);
+      postProgress(r);
+    }
+
+    function scheduleReport() {
+      var now = performance.now();
+      var elapsed = now - lastPosted;
+      if (elapsed >= REPORT_THROTTLE) {
+        sendReport();
+      } else if (!reportTimer) {
+        reportTimer = setTimeout(function () {
+          reportTimer = 0;
+          sendReport();
+        }, REPORT_THROTTLE - elapsed);
+      }
+    }
+
+    function clearReportTimer() {
+      if (reportTimer) {
+        clearTimeout(reportTimer);
+        reportTimer = 0;
+      }
+    }
+
+    // ---------- 排版度量与高度估算 ----------
+
+    function readMetrics() {
+      var cs = getComputedStyle(probeP);
+      var fs = parseFloat(cs.fontSize) || 15;
+      var lh = parseFloat(cs.lineHeight);
+      if (!isFinite(lh) || lh <= 0) lh = fs * 1.5;
+      var gap = parseFloat(cs.paddingBottom) || 0;
+      var ccs = getComputedStyle(content);
+      var pl = parseFloat(ccs.paddingLeft) || 0;
+      var pr = parseFloat(ccs.paddingRight) || 0;
+      var cw = content.clientWidth - pl - pr;
+      return { fs: fs, lh: lh, gap: gap, cw: cw > 80 ? cw : 80 };
+    }
+
+    function estimateParaHeight(j) {
+      var m = metrics;
+      if (!m) return 30;
+      var log = state.logStyle;
+      var cpl = m.cw / m.fs;            // 每行可容纳多少个 em
+      var otherW = log ? 0.6 : 0.55;
+      var pfxEm = log ? 10.5 : 0;      // 伪日志前缀宽度（em）
+      var indentEm = log ? 0 : 2;      // 纯文字皮肤首行缩进
+      var em = metaCjk[j] + metaOther[j] * otherW + pfxEm + indentEm;
+      var lines = Math.max(1, Math.ceil(em / cpl));
+      return lines * m.lh + m.gap;
+    }
+
+    function estimateSection(sec) {
+      var m = metrics;
+      if (!m) return 40;
+      var total = 0;
+      for (var t = 0; t < sec.count; t++) {
+        total += estimateParaHeight(sec.start + t);
+      }
+      return Math.max(total, m.lh);
+    }
+
+    function sectionHeight(sec) {
+      return sec.measured ? sec.h : sec.est;
+    }
+
+    function computeOffsets() {
+      var C = sections.length;
+      var offs = new Float64Array(C + 1);
+      for (var i = 0; i < C; i++) {
+        offs[i + 1] = offs[i] + sectionHeight(sections[i]);
+      }
+      return offs;
+    }
+
+    function sectionIndexAt(offs, y) {
+      var C = offs.length - 1;
+      if (C <= 0) return 0;
+      if (y <= 0) return 0;
+      if (y >= offs[C]) return C - 1;
+      var lo = 0, hi = C - 1;
+      while (lo < hi) {
+        var mid = (lo + hi + 1) >> 1;
+        if (offs[mid] <= y) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    }
+
+    // ---------- 文本切分 ----------
+
+    function addPara(s) {
+      paras.push(s);
+      var cjk = 0, other = 0;
+      for (var k = 0, n = s.length; k < n; k++) {
+        if (s.charCodeAt(k) >= 0x2E80) cjk++;
+        else other++;
+      }
+      metaCjk.push(cjk);
+      metaOther.push(other);
+      return paras.length - 1;
+    }
+
+    function makeSection(start, count) {
+      return { start: start, count: count, est: 0, h: 0, measured: false };
+    }
+
+    function splitLongLine(s) {
+      var out = [];
+      var rest = s;
+      var marks = [0x3002, 0xFF01, 0xFF1F, 0xFF1B, 0x21, 0x3F, 0x2E, 0x3B];
+      while (rest.length > 2000) {
+        var cut = 2000;
+        for (var k = 2000; k > 1500; k--) {
+          var ch = rest.charCodeAt(k);
+          for (var m = 0; m < marks.length; m++) {
+            if (ch === marks[m]) { cut = k + 1; break; }
+          }
+          if (cut !== 2000) break;
+        }
+        out.push(rest.slice(0, cut));
+        rest = rest.slice(cut);
+      }
+      if (rest) out.push(rest);
+      return out;
+    }
+
+    function buildContent(text) {
+      paras = [];
+      metaCjk = [];
+      metaOther = [];
+      sections = [];
+
+      var norm = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+      var lines = norm.split('\n');
+      var secStart = 0, secCount = 0, secChars = 0;
+
+      function pushPara(s) {
+        var idx = addPara(s);
+        if (secCount === 0) secStart = idx;
+        secCount++;
+        secChars += s.length;
+        if (secCount >= SECTION_MAX_PARAS || secChars >= SECTION_MAX_CHARS) {
+          sections.push(makeSection(secStart, secCount));
+          secCount = 0;
+          secChars = 0;
+        }
+      }
+
+      for (var i = 0; i < lines.length; i++) {
+        var raw = lines[i].trim();
+        if (!raw) continue;
+        if (raw.length > 2400) {
+          var chunks = splitLongLine(raw);
+          for (var c = 0; c < chunks.length; c++) pushPara(chunks[c]);
+        } else {
+          pushPara(raw);
+        }
+      }
+      if (secCount > 0) sections.push(makeSection(secStart, secCount));
+
+      content.textContent = '';
+      mountedStart = mountedEnd = -1;
+      topSpacer.style.height = '0px';
+      bottomSpacer.style.height = '0px';
+      scroller.scrollTop = 0;
+
+      metrics = readMetrics();
+      for (var s = 0; s < sections.length; s++) {
+        sections[s].est = estimateSection(sections[s]);
+      }
+      // 先撑起估算总高度，保证后续可直接定位 scrollTop
+      if (sections.length) {
+        var offs = computeOffsets();
+        bottomSpacer.style.height = offs[sections.length] + 'px';
+      }
+    }
+
+    // ---------- 虚拟分块挂载 ----------
+
+    function mountRange(start, end) {
+      var frag = document.createDocumentFragment();
+      for (var i = start; i <= end; i++) {
+        var sec = sections[i];
+        var el = document.createElement('section');
+        el.className = 'sec';
+        el.setAttribute('data-i', i);
+        for (var t = 0; t < sec.count; t++) {
+          var j = sec.start + t;
+          var p = document.createElement('p');
+          p.className = 'p';
+          p.textContent = paras[j];
+          p.setAttribute('data-p', j);
+          p.setAttribute('data-log', logPrefix(j));
+          el.appendChild(p);
+        }
+        frag.appendChild(el);
+      }
+      content.textContent = '';
+      content.appendChild(frag);
+      mountedStart = start;
+      mountedEnd = end;
+    }
+
+    // 同步挂载视口附近分块并保持阅读锚点，返回 scrollTop 修正量
+    function syncMount() {
+      var C = sections.length;
+      if (!C) return 0;
+      var oldScroll = scroller.scrollTop;
+      var vh = scroller.clientHeight || window.innerHeight || 600;
+      var offs = computeOffsets();
+
+      var yTop = oldScroll - BASE_TOP;
+      var anchorIdx = sectionIndexAt(offs, yTop);
+      var anchorOffset = yTop - offs[anchorIdx];
+      var anchorH = sectionHeight(sections[anchorIdx]);
+      var beforeContent = anchorIdx === 0 && anchorOffset < 0;
+      if (!beforeContent) anchorOffset = clamp(anchorOffset, 0, anchorH);
+
+      var overscan = Math.max(520, vh * 1.15);
+      var start = sectionIndexAt(offs, oldScroll - overscan - BASE_TOP);
+      var end = sectionIndexAt(offs, oldScroll + vh + overscan - BASE_TOP);
+      if (start > end) start = end;
+
+      if (start === mountedStart && end === mountedEnd && mountedEnd >= 0) {
+        return 0;
+      }
+
+      mountRange(start, end);
+
+      var kids = content.children;
+      var changed = false;
+      for (var k = 0; k < kids.length; k++) {
+        var sec = sections[start + k];
+        if (!sec.measured) {
+          sec.h = kids[k].getBoundingClientRect().height;
+          sec.measured = true;
+          changed = true;
+        }
+      }
+
+      var newOffs = computeOffsets();
+      topSpacer.style.height = newOffs[start] + 'px';
+      bottomSpacer.style.height = Math.max(0, newOffs[C] - newOffs[end + 1]) + 'px';
+
+      if (changed) {
+        var aH = sectionHeight(sections[anchorIdx]);
+        if (!beforeContent) anchorOffset = clamp(anchorOffset, 0, aH);
+        var newTop = BASE_TOP + newOffs[anchorIdx] + anchorOffset;
+        newTop = clamp(newTop, 0, maxScroll());
+        scroller.scrollTop = newTop;
+        return newTop - oldScroll;
+      }
+      return 0;
+    }
+
+    function sectionForPara(p) {
+      var lo = 0, hi = sections.length - 1;
+      while (lo < hi) {
+        var mid = (lo + hi + 1) >> 1;
+        if (sections[mid].start <= p) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    }
+
+    // 捕获视口顶部所在的段落与段内偏移（字号/皮肤切换时仍停留在同一段同一行）
+    function captureAnchor() {
+      if (!sections.length) return null;
+      var st = scroller.scrollTop;
+      if (st < BASE_TOP - 0.01) {
+        return { mode: 'top', scrollTop: st };
+      }
+      var ps = content.querySelectorAll('.p');
+      for (var i = 0; i < ps.length; i++) {
+        var p = ps[i];
+        var r = p.getBoundingClientRect();
+        if (r.bottom > 0.5) {
+          var idx = parseInt(p.getAttribute('data-p'), 10);
+          if (!isNaN(idx)) {
+            var h = r.height || 1;
+            var frac = -r.top / h;
+            if (frac < 0) frac = 0;
+            if (frac > 1) frac = 1;
+            return { mode: 'para', p: idx, frac: frac };
+          }
+          break;
+        }
+      }
+      var offs = computeOffsets();
+      var yTop = st - BASE_TOP;
+      var sidx = sectionIndexAt(offs, yTop);
+      var sh = sectionHeight(sections[sidx]);
+      return {
+        mode: 'section',
+        idx: sidx,
+        frac: clamp(sh > 0 ? (yTop - offs[sidx]) / sh : 0, 0, 1)
+      };
+    }
+
+    function invalidateLayout(anchor) {
+      content.textContent = '';
+      mountedStart = mountedEnd = -1;
+      topSpacer.style.height = '0px';
+      bottomSpacer.style.height = '0px';
+      metrics = readMetrics();
+      for (var i = 0; i < sections.length; i++) {
+        var sec = sections[i];
+        sec.measured = false;
+        sec.h = 0;
+        sec.est = estimateSection(sec);
+      }
+      // 清除 DOM 后先按估算撑起总高度，否则 scrollTop 会被浏览器夹回 0
+      if (sections.length) {
+        var offs = computeOffsets();
+        bottomSpacer.style.height = offs[sections.length] + 'px';
+      }
+      if (anchor && sections.length) {
+        restoreAnchor(anchor);
+      } else {
+        scroller.scrollTop = 0;
+      }
+    }
+
+    function restoreAnchor(anchor) {
+      var C = sections.length;
+      if (!C) return;
+      if (anchor.mode === 'top') {
+        scroller.scrollTop = clamp(anchor.scrollTop || 0, 0, maxScroll());
+        syncMount();
+        return;
+      }
+      if (anchor.mode === 'para') {
+        var pi = clamp(anchor.p | 0, 0, paras.length - 1);
+        var secIdx = sectionForPara(pi);
+        var frac = clamp(anchor.frac, 0, 1);
+        var k, offs, sec, beforeH, y, el, r, delta;
+        for (k = 0; k < 6; k++) {
+          offs = computeOffsets();
+          sec = sections[secIdx];
+          beforeH = 0;
+          for (var j = sec.start; j < pi; j++) beforeH += estimateParaHeight(j);
+          y = BASE_TOP + offs[secIdx] + beforeH + frac * estimateParaHeight(pi);
+          y = clamp(y, 0, maxScroll());
+          scroller.scrollTop = y;
+          syncMount();
+          el = content.querySelector('.p[data-p="' + pi + '"]');
+          if (!el) break;
+          r = el.getBoundingClientRect();
+          delta = r.top - (-frac * r.height);
+          if (Math.abs(delta) < 0.5) break;
+          scroller.scrollTop = clamp(scroller.scrollTop + delta, 0, maxScroll());
+          syncMount();
+        }
+        el = content.querySelector('.p[data-p="' + pi + '"]');
+        if (el) {
+          r = el.getBoundingClientRect();
+          delta = r.top - (-frac * r.height);
+          if (Math.abs(delta) >= 0.5) {
+            scroller.scrollTop = clamp(scroller.scrollTop + delta, 0, maxScroll());
+          }
+        }
+        return;
+      }
+      var idx = clamp(anchor.idx | 0, 0, C - 1);
+      var sfrac = clamp(anchor.frac, 0, 1);
+      for (var n = 0; n < 6; n++) {
+        var so = computeOffsets();
+        var secH = sectionHeight(sections[idx]);
+        var sy = BASE_TOP + so[idx] + sfrac * secH;
+        sy = clamp(sy, 0, maxScroll());
+        scroller.scrollTop = sy;
+        var before = scroller.scrollHeight;
+        syncMount();
+        var after = scroller.scrollHeight;
+        if (before === after) break;
+      }
+      syncMount();
+    }
+
+    function restoreRatio(ratio) {
+      if (!sections.length) {
+        scroller.scrollTop = 0;
+        return;
+      }
+      ratio = clamp(ratio, 0, 1);
+      for (var k = 0; k < 10; k++) {
+        var maxS = maxScroll();
+        var y = ratio * maxS;
+        scroller.scrollTop = y;
+        var before = scroller.scrollHeight;
+        syncMount();
+        var after = scroller.scrollHeight;
+        if (before === after && Math.abs(scroller.scrollTop - y) < 0.75) break;
+      }
+      var maxF = maxScroll();
+      scroller.scrollTop = ratio * maxF;
+      syncMount();
+    }
+
+    // ---------- 翻页 / 自动滚屏 ----------
+
+    function cancelAnim() {
+      if (animId) {
+        cancelAnimationFrame(animId);
+        animId = 0;
+      }
+    }
+
+    function animateTo(target, duration) {
+      cancelAnim();
+      stopAuto(false);
+      var start = scroller.scrollTop;
+      var goal = clamp(target, 0, maxScroll());
+      if (Math.abs(goal - start) < 0.5) {
+        return;
+      }
+      var t0 = 0;
+      var adjust = 0;
+      function frame(now) {
+        animId = 0;
+        if (!t0) t0 = now;
+        var t = (now - t0) / duration;
+        if (t > 1) t = 1;
+        var e = 1 - Math.pow(1 - t, 3);
+        var ms = maxScroll();
+        var y = clamp(start + (goal - start) * e + adjust, 0, ms);
+        scroller.scrollTop = y;
+        syncMount();
+        var actual = scroller.scrollTop;
+        adjust += actual - y;
+        scheduleReport();
+        if (t < 1) {
+          animId = requestAnimationFrame(frame);
+        } else {
+          sendReport();
+        }
+      }
+      animId = requestAnimationFrame(frame);
+    }
+
+    function updateAutoUI() {
+      document.body.classList.toggle('auto', !!state.auto);
+    }
+
+    function stopAuto(notify) {
+      if (autoId) {
+        cancelAnimationFrame(autoId);
+        autoId = 0;
+      }
+      if (state.auto) {
+        state.auto = false;
+        updateAutoUI();
+        if (notify) sendReport();
+      }
+    }
+
+    function autoFrame(now) {
+      autoId = 0;
+      if (!state.auto) return;
+      if (!autoLast) autoLast = now;
+      var dt = (now - autoLast) / 1000;
+      autoLast = now;
+      if (dt < 0) dt = 0;
+      if (dt > 0.1) dt = 0.1;
+
+      var maxS = maxScroll();
+      if (maxS <= 0.5) {
+        stopAuto(true);
+        return;
+      }
+      if (Math.abs(scroller.scrollTop - autoPos) > 4) {
+        autoPos = scroller.scrollTop;
+      }
+      autoPos += AUTO_SPEED * dt;
+      if (autoPos >= maxS) {
+        scroller.scrollTop = maxS;
+        syncMount();
+        updateProgressUI(currentRatio());
+        stopAuto(true);
+        return;
+      }
+      scroller.scrollTop = autoPos;
+      syncMount();
+      var actual = scroller.scrollTop;
+      if (Math.abs(actual - autoPos) > 1.5) autoPos = actual;
+      updateProgressUI(currentRatio());
+      scheduleReport();
+      if (autoPos >= maxScroll() - 0.25) {
+        scroller.scrollTop = maxScroll();
+        syncMount();
+        updateProgressUI(currentRatio());
+        stopAuto(true);
+        return;
+      }
+      autoId = requestAnimationFrame(autoFrame);
+    }
+
+    function startAuto() {
+      if (!state.loaded) return false;
+      var maxS = maxScroll();
+      if (maxS <= 0.5) return false;
+      if (scroller.scrollTop >= maxS - 0.5) return false;
+      if (state.auto) return true;
+      state.auto = true;
+      autoPos = scroller.scrollTop;
+      autoLast = 0;
+      updateAutoUI();
+      autoId = requestAnimationFrame(autoFrame);
+      return true;
+    }
+
+    function updateTitleUI() {
+      var appName = I18N[currentLang].appName;
+      docTitleEl.textContent = state.title || '';
+      document.title = state.title ? (state.title + ' · ' + appName) : appName;
+    }
+
+    function applyLangAttrs() {
+      document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
+      if (autoPlainEl) autoPlainEl.textContent = I18N[currentLang].autoPlain;
+    }
+
+    // ---------- 滚动监听 ----------
+
+    scroller.addEventListener('scroll', function () {
+      if (scrollRaf) return;
+      scrollRaf = requestAnimationFrame(function () {
+        scrollRaf = 0;
+        if (!state.loaded) return;
+        syncMount();
+        updateProgressUI(currentRatio());
+        scheduleReport();
+      });
+    }, { passive: true });
+
+    function onUserScrollIntent() {
+      if (state.auto) stopAuto(false);
+      if (animId) cancelAnim();
+    }
+    scroller.addEventListener('wheel', onUserScrollIntent, { passive: true });
+    scroller.addEventListener('touchstart', onUserScrollIntent, { passive: true });
+
+    window.addEventListener('resize', function () {
+      if (!state.loaded || !sections.length) return;
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        resizeTimer = 0;
+        var anchor = captureAnchor();
+        invalidateLayout(anchor);
+        updateProgressUI(currentRatio());
+      }, 120);
+    });
+
+    // ---------- 对外 JS ↔ Swift 接口 ----------
+
+    window.__stealthNovelLoad = function (title, text, progressRatio, isDark, logStyle) {
+      cancelAnim();
+      stopAuto(false);
+      clearReportTimer();
+
+      state.title = title == null ? '' : String(title);
+      if (isDark !== undefined && isDark !== null) state.isDark = !!isDark;
+      if (logStyle !== undefined && logStyle !== null) state.logStyle = !!logStyle;
+      applyStyleAttrs();
+
+      state.loaded = true;
+      document.body.classList.add('loaded');
+      updateTitleUI();
+
+      buildContent(text);
+
+      var ratio = Number(progressRatio);
+      if (!isFinite(ratio)) ratio = 0;
+      ratio = clamp(ratio, 0, 1);
+      restoreRatio(ratio);
+
+      updateProgressUI(currentRatio());
+      sendReport();
+    };
+
+    window.__stealthNovelStyle = function (isDark, logStyle) {
+      var dark = (isDark === undefined || isDark === null) ? state.isDark : !!isDark;
+      var log = (logStyle === undefined || logStyle === null) ? state.logStyle : !!logStyle;
+      if (dark === state.isDark && log === state.logStyle) return;
+      var anchor = (state.loaded && sections.length) ? captureAnchor() : null;
+      state.isDark = dark;
+      state.logStyle = log;
+      applyStyleAttrs();
+      if (state.loaded) {
+        invalidateLayout(anchor);
+        updateProgressUI(currentRatio());
+      }
+    };
+
+    window.__stealthNovelPage = function (direction) {
+      var dir = Number(direction) < 0 ? -1 : 1;
+      var vh = window.innerHeight || scroller.clientHeight || 600;
+      var step = Math.round(vh * PAGE_FACTOR);
+      var maxS = maxScroll();
+      var target = clamp(scroller.scrollTop + dir * step, 0, maxS);
+      var ratio = maxS > 0 ? clamp(target / maxS, 0, 1) : 0;
+      var percentText = formatPercent(ratio);
+      if (!state.loaded) return percentText;
+      if (Math.abs(target - scroller.scrollTop) < 0.5) {
+        scheduleReport();
+      } else {
+        animateTo(target, 260);
+      }
+      return percentText;
+    };
+
+    window.__stealthNovelToggleAutoScroll = function () {
+      if (state.auto) {
+        stopAuto(true);
+        return false;
+      }
+      return startAuto();
+    };
+
+    window.__stealthNovelPauseAutoScroll = function () {
+      stopAuto(true);
+      return false;
+    };
+
+    window.__stealthSetLang = function (lang) {
+      currentLang = normalizeLang(lang);
+      applyLangAttrs();
+      updateTitleUI();
+    };
+
+    // 就绪通知：DOMContentLoaded 与 load 各一次
+    function notifyReady() {
+      try {
+        window.webkit?.messageHandlers?.novelProgress?.postMessage({ ready: true });
+      } catch (e) {}
+    }
+    document.addEventListener('DOMContentLoaded', notifyReady);
+    window.addEventListener('load', notifyReady);
+
+    // 初始状态
+    applyStyleAttrs();
+    applyLangAttrs();
+    updateTitleUI();
+  })();
+  </script>
+</body>
+</html>

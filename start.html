@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>摸鱼播放器</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: rgba(13, 15, 20, 0.55);
+    color: #f5f6f8;
+    font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    overflow-y: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar,
+  .wrap::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  .wrap {
+    box-sizing: border-box;
+    min-height: 100%;
+    padding: 24px 22px 20px;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .inner {
+    margin: auto 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .head {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .badge {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+    line-height: 1.2;
+    letter-spacing: 0.16em;
+    color: rgba(255, 255, 255, 0.4);
+  }
+  h1 {
+    margin: 0;
+    font-size: 21px;
+    line-height: 1.2;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+  }
+  .sub {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: rgba(255, 255, 255, 0.6);
+  }
+  .keys {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 10px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .keep { white-space: nowrap; }
+  .row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 11px;
+    line-height: 1.42;
+    color: rgba(255, 255, 255, 0.84);
+  }
+  .row.lead {
+    color: rgba(255, 255, 255, 0.96);
+    font-weight: 500;
+  }
+  .row > span {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  kbd {
+    flex: none;
+    min-width: 60px;
+    box-sizing: border-box;
+    text-align: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    font-weight: 400;
+    line-height: 1.2;
+    padding: 3px 6px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #fff;
+    white-space: nowrap;
+  }
+  .row.lead kbd {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+  .foot {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    font-size: 10px;
+    line-height: 1.6;
+    color: rgba(255, 255, 255, 0.42);
+  }
+  .foot b { color: rgba(255, 255, 255, 0.66); font-weight: 500; }
+
+  /* 英文排版：略收字距与键帽最小宽度，保证 11 行全部单行不溢出 */
+  html[lang="en"] h1 { letter-spacing: 0.01em; }
+  html[lang="en"] .row {
+    font-size: 10.5px;
+    letter-spacing: -0.005em;
+  }
+  html[lang="en"] kbd { min-width: 56px; }
+  html[lang="en"] .foot { font-size: 9.5px; letter-spacing: -0.005em; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="inner">
+      <div class="head">
+        <div class="badge" id="badge">LazyScout · v0.3.0</div>
+        <h1 id="title">摸鱼播放器</h1>
+        <p class="sub" id="sub">把想看的放进这个几乎透明的窗口里。<br>默认鼠标穿透，点击会穿到后面的窗口。</p>
+      </div>
+      <div class="keys" id="keys"></div>
+      <div class="foot" id="foot"></div>
+    </div>
+  </div>
+  <script>
+  (function () {
+    'use strict';
+
+    var I18N = {
+      zh: {
+        title: '摸鱼播放器',
+        sub: '把想看的放进这个几乎透明的窗口里。<br>默认鼠标穿透，点击会穿到后面的窗口。',
+        rows: [
+          { kbd: '⌥ 1–4', text: '切场景（短视频 / 横屏视频 / 小说 / 新闻）', lead: true },
+          { kbd: '⌥ L', text: '读剪贴板链接或本地视频 / .txt 小说' },
+          { kbd: '⌥ F', text: '智能聚焦：提取页面视频/正文并自动贴合比例' },
+          { kbd: '⌥ T', text: '切换鼠标穿透（关闭后可点、可滚动）' },
+          { kbd: '⌥ Space', text: '穿透暂停 / 继续（小说模式切换自动滚屏）' },
+          { kbd: '⌥ ↑ / ↓', text: '穿透切条 / 快进 10s / 翻页 / 滚屏' },
+          { kbd: '⌥ - / =', text: '调透明度（5%–100%）' },
+          { kbd: '⌥ M', text: '静音 / 开声音（默认静音）' },
+          { kbd: '⌥ G', text: '魔术布（线稿 / 灰度 / 原色；小说切日志皮肤）' },
+          { kbd: '⌥ ⇧ B', text: '登录模式（原色 + 可点击 + 不透明，再按恢复）' },
+          { kbd: '⌥ H', text: '隐藏 / 显示窗口（自动暂停播放）' }
+        ],
+        foot: [
+          '<b>智能聚焦</b>默认开启，按 <b>⌥⇧B</b> 进入登录模式会自动还原完整网页，退出后恢复聚焦。',
+          '默认开启<b>防投屏 / 防录屏隐身</b>（菜单栏可开关），状态变化会在窗口顶部以<b>胶囊 HUD</b> 轻提示。',
+          '菜单栏图标放不下时会收进 <b>&lt;&lt;</b>，<b>再次双击 App</b> 也能唤回窗口；左右上角圆点随时可拖。'
+        ]
+      },
+      en: {
+        title: 'LazyScout',
+        sub: 'Drop any stream, video, or book into a nearly transparent window.<br>Click-through is on by default.',
+        rows: [
+          { kbd: '⌥ 1–4', text: 'Scenes: short / landscape / novel / news', lead: true },
+          { kbd: '⌥ L', text: 'Load clipboard URL, video, or .txt novel' },
+          { kbd: '⌥ F', text: 'Smart Focus: extract content, fit ratio' },
+          { kbd: '⌥ T', text: 'Toggle click-through (click & scroll when off)' },
+          { kbd: '⌥ Space', text: 'Pause / resume (auto-scroll in novel mode)' },
+          { kbd: '⌥ ↑ / ↓', text: 'Next / ±10s / page turn / scroll' },
+          { kbd: '⌥ - / =', text: 'Adjust opacity (5%–100%)' },
+          { kbd: '⌥ M', text: 'Mute / unmute (muted by default)' },
+          { kbd: '⌥ G', text: 'Magic cloth: sketch / gray / color; log skin' },
+          { kbd: '⌥ ⇧ B', text: 'Login mode (color, click, opaque; press again)' },
+          { kbd: '⌥ H', text: 'Hide / show window (auto-pauses playback)' }
+        ],
+        foot: [
+          '<b>Smart Focus</b> is on by default. Press <b>⌥⇧B</b> for login mode to restore the full page, then press again to re-focus.',
+          '<b>Anti-capture stealth</b> is on by default (menu bar toggle). State changes show a <b>capsule HUD</b> at the top.',
+          'If the menu bar is full, the icon folds into <b>&lt;&lt;</b>; <b>double-click the app</b> to bring the window back. Corner dots drag anytime.'
+        ]
+      }
+    };
+
+    function normalizeLang(lang) {
+      var v = String(lang == null ? '' : lang).toLowerCase();
+      return v.indexOf('zh') === 0 ? 'zh' : 'en';
+    }
+
+    function detectLang() {
+      return normalizeLang(navigator.language || 'zh');
+    }
+
+    function render(lang) {
+      var dict = I18N[lang] || I18N.en;
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      document.title = dict.title;
+
+      document.getElementById('title').textContent = dict.title;
+      document.getElementById('sub').innerHTML = dict.sub;
+
+      var keys = document.getElementById('keys');
+      keys.innerHTML = '';
+      for (var i = 0; i < dict.rows.length; i++) {
+        var item = dict.rows[i];
+        var row = document.createElement('div');
+        row.className = item.lead ? 'row lead' : 'row';
+        var kbd = document.createElement('kbd');
+        kbd.textContent = item.kbd;
+        var span = document.createElement('span');
+        span.textContent = item.text;
+        row.appendChild(kbd);
+        row.appendChild(span);
+        keys.appendChild(row);
+      }
+
+      var foot = document.getElementById('foot');
+      foot.innerHTML = '';
+      for (var j = 0; j < dict.foot.length; j++) {
+        var line = document.createElement('span');
+        line.innerHTML = dict.foot[j];
+        foot.appendChild(line);
+      }
+    }
+
+    window.__stealthSetLang = function (lang) {
+      render(normalizeLang(lang));
+    };
+
+    render(detectLang());
+  })();
+  </script>
+</body>
+</html>
