@@ -3,145 +3,263 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>摸鱼播放器</title>
 <style>
+  :root {
+    color-scheme: dark light;
+    --bg: rgba(14, 16, 21, 0.58);
+    --text: #f4f5f7;
+    --muted: rgba(244, 245, 247, 0.62);
+    --faint: rgba(244, 245, 247, 0.44);
+    --hair: rgba(255, 255, 255, 0.085);
+    --panel: rgba(255, 255, 255, 0.052);
+    --panel-line: rgba(255, 255, 255, 0.085);
+    --accent: #f4c56a;
+    --kbd-top: rgba(255, 255, 255, 0.17);
+    --kbd-bottom: rgba(255, 255, 255, 0.065);
+    --kbd-line: rgba(255, 255, 255, 0.2);
+    --kbd-inset: rgba(255, 255, 255, 0.16);
+    --kbd-text: #ffffff;
+    --kbd-shadow: rgba(0, 0, 0, 0.34);
+    --glow: rgba(244, 197, 106, 0.2);
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: rgba(247, 245, 240, 0.74);
+      --text: #1a1d23;
+      --muted: rgba(26, 29, 35, 0.64);
+      --faint: rgba(26, 29, 35, 0.46);
+      --hair: rgba(26, 29, 35, 0.1);
+      --panel: rgba(255, 255, 255, 0.56);
+      --panel-line: rgba(26, 29, 35, 0.1);
+      --accent: #b06f10;
+      --kbd-top: #ffffff;
+      --kbd-bottom: #f0ede6;
+      --kbd-line: rgba(26, 29, 35, 0.16);
+      --kbd-inset: rgba(255, 255, 255, 0.9);
+      --kbd-text: #1a1d23;
+      --kbd-shadow: rgba(26, 29, 35, 0.14);
+      --glow: rgba(176, 111, 16, 0.15);
+    }
+  }
+  * { box-sizing: border-box; }
   html, body {
     margin: 0;
     height: 100%;
-    background: rgba(13, 15, 20, 0.55);
-    color: #f5f6f8;
-    font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
     -webkit-font-smoothing: antialiased;
     user-select: none;
+  }
+  body {
+    position: relative;
+    overflow: hidden;
+  }
+  .wrap {
+    position: relative;
+    box-sizing: border-box;
+    height: 100%;
+    padding: 26px 20px 22px;
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
     scrollbar-width: none;
     -ms-overflow-style: none;
   }
-  html::-webkit-scrollbar,
-  body::-webkit-scrollbar,
-  .wrap::-webkit-scrollbar {
-    display: none;
-    width: 0;
-    height: 0;
-  }
-  .wrap {
-    box-sizing: border-box;
-    min-height: 100%;
-    padding: 24px 22px 20px;
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
-    scrollbar-width: none;
-  }
+  .wrap::-webkit-scrollbar { display: none; width: 0; height: 0; }
   .inner {
+    width: 100%;
     margin: auto 0;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 21px;
   }
   .head {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 7px;
   }
   .badge {
+    display: flex;
+    align-items: center;
+    gap: 7px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 9.5px;
+    font-size: 10px;
     line-height: 1.2;
-    letter-spacing: 0.16em;
-    color: rgba(255, 255, 255, 0.4);
+    letter-spacing: 0.1em;
+    color: var(--faint);
+  }
+  .badge::before {
+    content: "";
+    flex: none;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 9px var(--glow);
   }
   h1 {
     margin: 0;
-    font-size: 21px;
-    line-height: 1.2;
-    font-weight: 650;
-    letter-spacing: 0.04em;
+    font-size: 28px;
+    line-height: 1.16;
+    font-weight: 660;
+    letter-spacing: 0.015em;
   }
   .sub {
     margin: 0;
-    font-size: 11.5px;
-    line-height: 1.6;
-    color: rgba(255, 255, 255, 0.6);
+    font-size: 12.5px;
+    line-height: 1.62;
+    color: var(--muted);
   }
+  .edge {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 13px 14px;
+    border-radius: 13px;
+    background: var(--panel);
+    border: 1px solid var(--panel-line);
+  }
+  .dock {
+    flex: none;
+    width: 20px;
+    height: 42px;
+    padding: 4px 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    border-radius: 10px;
+    background: var(--panel);
+    border: 1px solid var(--panel-line);
+  }
+  .dock i {
+    display: block;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: var(--faint);
+  }
+  .dock i:first-child {
+    width: 5px;
+    height: 5px;
+    background: var(--accent);
+    box-shadow: 0 0 0 2px var(--glow);
+  }
+  .edge p {
+    margin: 0;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.58;
+    color: var(--muted);
+  }
+  .edge b {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .edge .keep { white-space: nowrap; }
+  .keys-block {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .keys-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0 3px;
+    font-size: 11px;
+    line-height: 1.2;
+  }
+  .keys-head .name { color: var(--muted); }
+  .keys-head .meta { color: var(--accent); }
   .keys {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 10px 10px;
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.045);
-    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 14px;
+    background: var(--panel);
+    border: 1px solid var(--panel-line);
+    overflow: hidden;
   }
-  .keep { white-space: nowrap; }
   .row {
     display: flex;
-    align-items: baseline;
-    gap: 8px;
-    font-size: 11px;
-    line-height: 1.42;
-    color: rgba(255, 255, 255, 0.84);
+    align-items: center;
+    gap: 11px;
+    padding: 14px 13px;
   }
-  .row.lead {
-    color: rgba(255, 255, 255, 0.96);
-    font-weight: 500;
-  }
-  .row > span {
-    flex: 1 1 auto;
-    min-width: 0;
-    white-space: nowrap;
-  }
+  .row + .row { border-top: 1px solid var(--hair); }
   kbd {
     flex: none;
     min-width: 60px;
-    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 8px;
     text-align: center;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10px;
-    font-weight: 400;
+    font-size: 11.5px;
+    font-weight: 500;
     line-height: 1.2;
-    padding: 3px 6px;
-    border-radius: 5px;
-    background: rgba(255, 255, 255, 0.09);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    color: #fff;
+    letter-spacing: 0.01em;
+    border-radius: 7px;
+    background: linear-gradient(180deg, var(--kbd-top), var(--kbd-bottom));
+    border: 1px solid var(--kbd-line);
+    box-shadow: inset 0 1px 0 var(--kbd-inset), 0 1px 0 var(--kbd-shadow);
+    color: var(--kbd-text);
     white-space: nowrap;
   }
-  .row.lead kbd {
-    background: rgba(255, 255, 255, 0.16);
-    border-color: rgba(255, 255, 255, 0.28);
+  .row .label {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--text);
   }
   .foot {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding-top: 8px;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    padding-top: 11px;
+    border-top: 1px solid var(--hair);
     font-size: 10px;
-    line-height: 1.6;
-    color: rgba(255, 255, 255, 0.42);
+    line-height: 1.62;
+    color: var(--faint);
+    text-wrap: pretty;
   }
-  .foot b { color: rgba(255, 255, 255, 0.66); font-weight: 500; }
+  .foot b {
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+  }
 
-  /* 英文排版：略收字距与键帽最小宽度，保证 11 行全部单行不溢出 */
-  html[lang="en"] h1 { letter-spacing: 0.01em; }
-  html[lang="en"] .row {
-    font-size: 10.5px;
-    letter-spacing: -0.005em;
-  }
-  html[lang="en"] kbd { min-width: 56px; }
-  html[lang="en"] .foot { font-size: 9.5px; letter-spacing: -0.005em; }
+  /* English typography: keep the four rows on one line inside 380px */
+  html[lang="en"] h1 { letter-spacing: 0.005em; }
+  html[lang="en"] .sub { font-size: 12px; letter-spacing: -0.004em; }
+  html[lang="en"] .edge p { font-size: 11.3px; letter-spacing: -0.005em; }
+  html[lang="en"] .row .label { font-size: 12.5px; letter-spacing: -0.006em; }
+  html[lang="en"] kbd { min-width: 56px; font-size: 11px; }
+  html[lang="en"] .foot { font-size: 9.7px; letter-spacing: -0.004em; }
 </style>
 </head>
 <body>
   <div class="wrap">
     <div class="inner">
       <div class="head">
-        <div class="badge" id="badge">LazyScout · v0.3.0</div>
+        <div class="badge" id="badge">LazyScout · v0.4.0</div>
         <h1 id="title">摸鱼播放器</h1>
-        <p class="sub" id="sub">把想看的放进这个几乎透明的窗口里。<br>默认鼠标穿透，点击会穿到后面的窗口。</p>
+        <p class="sub" id="sub">边缘小点一键掌控，把视频/小说变成透明线稿。</p>
       </div>
-      <div class="keys" id="keys"></div>
+      <div class="edge">
+        <div class="dock" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <p id="edge"><b>边缘小圆点</b>：拖动移窗 · 单击展开 5 颗按钮 · 再点顶部小点收起</p>
+      </div>
+      <div class="keys-block">
+        <div class="keys-head">
+          <span class="name" id="keysName">必背 4 键</span>
+          <span class="meta" id="keysMeta">30 秒上手</span>
+        </div>
+        <div class="keys" id="keys"></div>
+      </div>
       <div class="foot" id="foot"></div>
     </div>
   </div>
@@ -152,47 +270,31 @@
     var I18N = {
       zh: {
         title: '摸鱼播放器',
-        sub: '把想看的放进这个几乎透明的窗口里。<br>默认鼠标穿透，点击会穿到后面的窗口。',
+        sub: '边缘小点一键掌控，把视频/小说变成透明线稿。',
+        edge: '<b>边缘小圆点</b>：拖动移窗 · 单击展开 5 颗按钮 · <span class="keep">再点顶部小点收起</span>',
+        keysName: '必背 4 键',
+        keysMeta: '30 秒上手',
         rows: [
-          { kbd: '⌥ 1–4', text: '切场景（短视频 / 横屏视频 / 小说 / 新闻）', lead: true },
-          { kbd: '⌥ L', text: '读剪贴板链接或本地视频 / .txt 小说' },
-          { kbd: '⌥ F', text: '智能聚焦：提取页面视频/正文并自动贴合比例' },
-          { kbd: '⌥ T', text: '切换鼠标穿透（关闭后可点、可滚动）' },
-          { kbd: '⌥ Space', text: '穿透暂停 / 继续（小说模式切换自动滚屏）' },
-          { kbd: '⌥ ↑ / ↓', text: '穿透切条 / 快进 10s / 翻页 / 滚屏' },
-          { kbd: '⌥ - / =', text: '调透明度（5%–100%）' },
-          { kbd: '⌥ M', text: '静音 / 开声音（默认静音）' },
-          { kbd: '⌥ G', text: '魔术布（线稿 / 灰度 / 原色；小说切日志皮肤）' },
-          { kbd: '⌥ ⇧ B', text: '登录模式（原色 + 可点击 + 不透明，再按恢复）' },
-          { kbd: '⌥ H', text: '隐藏 / 显示窗口（自动暂停播放）' }
+          { kbd: '⌥ H', text: '老板键（隐藏并暂停）' },
+          { kbd: '⌥ T', text: '操作网页 ↔ 回归摸鱼（点抖音/登录）' },
+          { kbd: '⌥ G', text: '切换伪装（线稿 / 灰度 / 原色）' },
+          { kbd: '⌥ Space · ↑↓', text: '暂停 / 切条 / 翻页' }
         ],
-        foot: [
-          '<b>智能聚焦</b>默认开启，按 <b>⌥⇧B</b> 进入登录模式会自动还原完整网页，退出后恢复聚焦。',
-          '默认开启<b>防投屏 / 防录屏隐身</b>（菜单栏可开关），状态变化会在窗口顶部以<b>胶囊 HUD</b> 轻提示。',
-          '菜单栏图标放不下时会收进 <b>&lt;&lt;</b>，<b>再次双击 App</b> 也能唤回窗口；左右上角圆点随时可拖。'
-        ]
+        foot: '支持网页直播、抖音/B站、本地视频与 <b>.txt</b> 小说；场景切换（<b>⌥1–4</b>）、智能聚焦（<b>⌥F</b>）与声音控制均在侧边小点与状态栏菜单。'
       },
       en: {
         title: 'LazyScout',
-        sub: 'Drop any stream, video, or book into a nearly transparent window.<br>Click-through is on by default.',
+        sub: 'One edge dot controls it all — turn any video or novel into transparent line art.',
+        edge: '<b>Edge Dot</b>: Drag to move · Click for 5 buttons · <span class="keep">Click top dot to collapse</span>',
+        keysName: '4 core keys',
+        keysMeta: '30-second setup',
         rows: [
-          { kbd: '⌥ 1–4', text: 'Scenes: short / landscape / novel / news', lead: true },
-          { kbd: '⌥ L', text: 'Load clipboard URL, video, or .txt novel' },
-          { kbd: '⌥ F', text: 'Smart Focus: extract content, fit ratio' },
-          { kbd: '⌥ T', text: 'Toggle click-through (click & scroll when off)' },
-          { kbd: '⌥ Space', text: 'Pause / resume (auto-scroll in novel mode)' },
-          { kbd: '⌥ ↑ / ↓', text: 'Next / ±10s / page turn / scroll' },
-          { kbd: '⌥ - / =', text: 'Adjust opacity (5%–100%)' },
-          { kbd: '⌥ M', text: 'Mute / unmute (muted by default)' },
-          { kbd: '⌥ G', text: 'Magic cloth: sketch / gray / color; log skin' },
-          { kbd: '⌥ ⇧ B', text: 'Login mode (color, click, opaque; press again)' },
-          { kbd: '⌥ H', text: 'Hide / show window (auto-pauses playback)' }
+          { kbd: '⌥ H', text: 'Boss key (hide & pause)' },
+          { kbd: '⌥ T', text: 'Interactive ↔ Stealth (click & login)' },
+          { kbd: '⌥ G', text: 'Cycle Sketch / Gray / Color' },
+          { kbd: '⌥ Space · ↑↓', text: 'Pause · Next / Prev' }
         ],
-        foot: [
-          '<b>Smart Focus</b> is on by default. Press <b>⌥⇧B</b> for login mode to restore the full page, then press again to re-focus.',
-          '<b>Anti-capture stealth</b> is on by default (menu bar toggle). State changes show a <b>capsule HUD</b> at the top.',
-          'If the menu bar is full, the icon folds into <b>&lt;&lt;</b>; <b>double-click the app</b> to bring the window back. Corner dots drag anytime.'
-        ]
+        foot: 'Works with live streams, local videos & <b>.txt</b> novels. Scenes (<b>⌥1–4</b>), Smart Focus (<b>⌥F</b>) & Audio live in the edge dock and menu bar.'
       }
     };
 
@@ -211,30 +313,28 @@
       document.title = dict.title;
 
       document.getElementById('title').textContent = dict.title;
-      document.getElementById('sub').innerHTML = dict.sub;
+      document.getElementById('sub').textContent = dict.sub;
+      document.getElementById('edge').innerHTML = dict.edge;
+      document.getElementById('keysName').textContent = dict.keysName;
+      document.getElementById('keysMeta').textContent = dict.keysMeta;
 
       var keys = document.getElementById('keys');
       keys.innerHTML = '';
       for (var i = 0; i < dict.rows.length; i++) {
         var item = dict.rows[i];
         var row = document.createElement('div');
-        row.className = item.lead ? 'row lead' : 'row';
+        row.className = 'row';
         var kbd = document.createElement('kbd');
         kbd.textContent = item.kbd;
-        var span = document.createElement('span');
-        span.textContent = item.text;
+        var label = document.createElement('span');
+        label.className = 'label';
+        label.textContent = item.text;
         row.appendChild(kbd);
-        row.appendChild(span);
+        row.appendChild(label);
         keys.appendChild(row);
       }
 
-      var foot = document.getElementById('foot');
-      foot.innerHTML = '';
-      for (var j = 0; j < dict.foot.length; j++) {
-        var line = document.createElement('span');
-        line.innerHTML = dict.foot[j];
-        foot.appendChild(line);
-      }
+      document.getElementById('foot').innerHTML = dict.foot;
     }
 
     window.__stealthSetLang = function (lang) {

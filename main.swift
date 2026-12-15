@@ -16,6 +16,14 @@ let kDefaultMuted = true
 let kDefaultGhost = true
 let kDefaultDisplayMode = 1 // 0 原色 1 线稿 2 灰度隐身
 
+// 侧边可收起微圆点栏（Edge Dot Dock）
+let kEdgeDockWidth: CGFloat = 22
+let kEdgeDockDotHeight: CGFloat = 22
+let kEdgeDockActionCount = 5
+let kEdgeDockActionRowHeight: CGFloat = 22
+let kEdgeDockActionButtonSize: CGFloat = 20
+let kEdgeDockDragThreshold: CGFloat = 3
+
 enum SceneMode: Int, CaseIterable {
     case shortVideo = 1 // 短视频模式
     case video = 2      // 视频模式（横屏）
@@ -97,77 +105,283 @@ final class DragStripView: NSView {
     }
 }
 
-/// 外置拖动圆点所在的辅助面板：不抢键盘焦点、不激活 App，主窗口穿透时也能接住鼠标。
-final class HandlePanel: NSPanel {
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-}
-
 /// 窗口内悬浮胶囊 HUD：无焦点、完全鼠标穿透、不抢激活。
 final class HudPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
-/// 窗口角上的小圆点：半透明、悬停时稍微变亮，按住拖动整个主窗口。
-final class HandleDotView: NSView {
+/// 侧边小点面板：不抢键盘焦点、不激活 App，主窗口穿透时小点依然随时可点。
+final class EdgeDockPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// 侧边可收起微圆点栏视图：
+/// 收起态只显示最顶部一颗极淡小圆点；单击切换展开/收起下方 5 颗圆形微按钮；
+/// 按住拖动超过 3pt 则丝滑拖动整个主窗口，绝不误触展开/收起。
+final class EdgeDockView: NSView {
     var onDrag: ((CGSize) -> Void)?
+    var onDragEnd: (() -> Void)?
+    var onMainDotClick: (() -> Void)?
+    var onAction: ((Int) -> Void)?  // 1...5
+
+    var interactiveActive = false {
+        didSet {
+            guard oldValue != interactiveActive else { return }
+            needsDisplay = true
+            refreshTooltip()
+        }
+    }
+    var muted = true {
+        didSet {
+            guard oldValue != muted else { return }
+            needsDisplay = true
+            refreshTooltip()
+        }
+    }
+    var actionSymbols: [String] = [] {
+        didSet { needsDisplay = true }
+    }
+    var actionTooltips: [String] = [] {
+        didSet { refreshTooltip() }
+    }
+    var mainTooltip: String = "" {
+        didSet { refreshTooltip() }
+    }
+    var isExpanded = false {
+        didSet {
+            guard oldValue != isExpanded else { return }
+            if let w = window { w.invalidateCursorRects(for: self) }
+            needsDisplay = true
+            refreshTooltip()
+        }
+    }
+
+    var actionButtonCount: Int { kEdgeDockActionCount }
+    var visibleActionButtonCount: Int { isExpanded ? kEdgeDockActionCount : 0 }
+    var visibleDotCount: Int { 1 + visibleActionButtonCount }
+
+    private var hoveredIndex: Int?
     private var lastMouse = NSPoint.zero
-    private var hovered = false
+    private var mouseStart = NSPoint.zero
     private var dragging = false
+    private var cursorPushed = false
+    private var symbolCache: [String: NSImage] = [:]
+
+    override var isFlipped: Bool { true }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hovered = true
-        needsDisplay = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovered = false
-        needsDisplay = true
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .openHand)
+        addCursorRect(mainDotRect(), cursor: .openHand)
+        if isExpanded {
+            for i in 0..<kEdgeDockActionCount {
+                addCursorRect(actionRect(i), cursor: .pointingHand)
+            }
+        }
+    }
+
+    private func mainDotRect() -> NSRect {
+        NSRect(x: 0, y: 0, width: kEdgeDockWidth, height: kEdgeDockDotHeight)
+    }
+
+    private func actionRect(_ index: Int) -> NSRect {
+        let x = (kEdgeDockWidth - kEdgeDockActionButtonSize) / 2
+        let y = kEdgeDockDotHeight + CGFloat(index) * kEdgeDockActionRowHeight + (kEdgeDockActionRowHeight - kEdgeDockActionButtonSize) / 2
+        return NSRect(x: x, y: y, width: kEdgeDockActionButtonSize, height: kEdgeDockActionButtonSize)
+    }
+
+    private func hitIndex(at point: NSPoint) -> Int? {
+        if mainDotRect().contains(point) { return 0 }
+        guard isExpanded else { return nil }
+        for i in 0..<kEdgeDockActionCount where actionRect(i).contains(point) {
+            return i + 1
+        }
+        return nil
+    }
+
+    private func updateHover(at point: NSPoint?) {
+        let idx = point.flatMap { hitIndex(at: $0) }
+        guard idx != hoveredIndex else { return }
+        hoveredIndex = idx
+        needsDisplay = true
+        refreshTooltip()
+    }
+
+    func refreshTooltip() {
+        guard let idx = hoveredIndex else {
+            toolTip = mainTooltip
+            return
+        }
+        if idx == 0 {
+            toolTip = mainTooltip
+        } else {
+            let actionIndex = idx - 1
+            if actionIndex >= 0 && actionIndex < actionTooltips.count {
+                toolTip = actionTooltips[actionIndex]
+            } else {
+                toolTip = mainTooltip
+            }
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        updateHover(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        updateHover(at: nil)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if !dragging { updateHover(at: convert(event.locationInWindow, from: nil)) }
     }
 
     override func mouseDown(with event: NSEvent) {
-        dragging = true
-        lastMouse = NSEvent.mouseLocation
+        mouseStart = NSEvent.mouseLocation
+        lastMouse = mouseStart
+        dragging = false
+        let point = convert(event.locationInWindow, from: nil)
+        hoveredIndex = hitIndex(at: point)
+        refreshTooltip()
         needsDisplay = true
-        NSCursor.closedHand.push()
     }
 
     override func mouseDragged(with event: NSEvent) {
         let p = NSEvent.mouseLocation
+        if !dragging {
+            let dx = p.x - mouseStart.x
+            let dy = p.y - mouseStart.y
+            if sqrt(dx * dx + dy * dy) > kEdgeDockDragThreshold {
+                dragging = true
+                hoveredIndex = nil
+                refreshTooltip()
+                NSCursor.closedHand.push()
+                cursorPushed = true
+                needsDisplay = true
+            }
+        }
+        guard dragging else {
+            lastMouse = p
+            return
+        }
         let delta = CGSize(width: p.x - lastMouse.x, height: p.y - lastMouse.y)
         lastMouse = p
-        onDrag?(delta)
+        if delta.width != 0 || delta.height != 0 {
+            onDrag?(delta)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
+        let wasDragging = dragging
         dragging = false
+        if cursorPushed {
+            NSCursor.pop()
+            cursorPushed = false
+        }
+        if wasDragging {
+            onDragEnd?()
+        } else {
+            let point = convert(event.locationInWindow, from: nil)
+            if let idx = hitIndex(at: point) {
+                if idx == 0 {
+                    onMainDotClick?()
+                } else {
+                    onAction?(idx)
+                }
+            }
+        }
+        updateHover(at: convert(event.locationInWindow, from: nil))
         needsDisplay = true
-        NSCursor.pop()
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        NSColor.clear.setFill()
+        bounds.fill()
+        drawMainDot()
+        guard isExpanded else { return }
+        for i in 0..<kEdgeDockActionCount {
+            drawActionButton(i)
+        }
+    }
+
+    private func drawMainDot() {
         let d: CGFloat = 9
-        let rect = NSRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2, width: d, height: d)
-        let path = NSBezierPath(ovalIn: rect)
-        let a: CGFloat = (hovered || dragging) ? 0.62 : 0.28
-        NSColor(calibratedWhite: 0.42, alpha: a).setFill()
+        let rect = mainDotRect()
+        let dotRect = NSRect(x: rect.midX - d / 2, y: rect.midY - d / 2, width: d, height: d)
+        let hovered = hoveredIndex == 0 || dragging
+        let alpha: CGFloat = hovered ? 0.92 : 0.30
+        let path = NSBezierPath(ovalIn: dotRect)
+        if interactiveActive {
+            NSColor(calibratedRed: 0.22, green: 0.82, blue: 0.62, alpha: alpha).setFill()
+        } else {
+            NSColor(calibratedWhite: 0.55, alpha: alpha).setFill()
+        }
         path.fill()
-        NSColor(calibratedWhite: 0.98, alpha: min(1, a * 0.9)).setStroke()
+        NSColor(calibratedWhite: 1.0, alpha: min(1.0, alpha * 0.88)).setStroke()
         path.lineWidth = 0.8
         path.stroke()
+    }
+
+    private func drawActionButton(_ index: Int) {
+        let rect = actionRect(index)
+        let actionIndex = index + 1
+        let hovered = hoveredIndex == actionIndex
+        let isToggle = actionIndex == 1
+        let isMute = actionIndex == 3
+        let circle = NSBezierPath(ovalIn: rect)
+
+        var fillColor: NSColor
+        var iconColor: NSColor
+        if isToggle && interactiveActive {
+            fillColor = NSColor(calibratedRed: 0.16, green: 0.74, blue: 0.54, alpha: hovered ? 0.98 : 0.90)
+            iconColor = NSColor(calibratedWhite: 1.0, alpha: 0.98)
+        } else if isMute && !muted {
+            fillColor = NSColor(calibratedRed: 0.22, green: 0.56, blue: 0.92, alpha: hovered ? 0.94 : 0.82)
+            iconColor = NSColor(calibratedWhite: 1.0, alpha: 0.98)
+        } else if isToggle && !interactiveActive {
+            fillColor = NSColor(calibratedWhite: 0.10, alpha: hovered ? 0.82 : 0.46)
+            iconColor = NSColor(calibratedWhite: 0.96, alpha: hovered ? 0.95 : 0.75)
+        } else {
+            fillColor = NSColor(calibratedWhite: 0.10, alpha: hovered ? 0.88 : 0.62)
+            iconColor = NSColor(calibratedWhite: 0.96, alpha: hovered ? 0.98 : 0.88)
+        }
+        fillColor.setFill()
+        circle.fill()
+        NSColor(calibratedWhite: 1.0, alpha: hovered ? 0.62 : 0.26).setStroke()
+        circle.lineWidth = 0.7
+        circle.stroke()
+
+        let symbolName: String
+        if index < actionSymbols.count, !actionSymbols[index].isEmpty {
+            symbolName = actionSymbols[index]
+        } else {
+            symbolName = "circle.fill"
+        }
+        guard let image = tintedSymbol(named: symbolName, color: iconColor, pointSize: 10.0) else { return }
+        let maxIcon: CGFloat = 11.0
+        let scale = min(1.0, maxIcon / max(1.0, max(image.size.width, image.size.height)))
+        let iconSize = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+        let iconRect = NSRect(x: rect.midX - iconSize.width / 2, y: rect.midY - iconSize.height / 2, width: iconSize.width, height: iconSize.height)
+        image.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+    }
+
+    private func tintedSymbol(named name: String, color: NSColor, pointSize: CGFloat) -> NSImage? {
+        let key = "\(name)|\(pointSize)|\(color.description)"
+        if let cached = symbolCache[key] { return cached }
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        guard let image = base.withSymbolConfiguration(config) else { return nil }
+        symbolCache[key] = image
+        return image
     }
 }
 
@@ -242,19 +456,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var webView: PlayerWebView!
     var videoView: VideoLayerView?
     var dragStrip: DragStripView!
-    var handles: [MiniHandle] = []
+    var edgeDockPanel: EdgeDockPanel?
+    var edgeDockView: EdgeDockView?
+    var edgeDockSide = "right" // "right" / "left"
+    var edgeDockExpanded = false
     var player: AVPlayer?
-
-    struct MiniHandle {
-        let panel: HandlePanel
-        let dot: HandleDotView
-        let left: Bool
-    }
 
     var statusItem: NSStatusItem?
     var statusMenu: NSMenu?
     var visibilityItem: NSMenuItem?
-    var clickThroughItem: NSMenuItem?
+    var interactiveModeItem: NSMenuItem?
+    var edgeDockSideItem: NSMenuItem?
     var muteItem: NSMenuItem?
     var displayModeItems: [NSMenuItem] = []
     var sceneModeItems: [NSMenuItem] = []
@@ -285,7 +497,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var lineModeItems: [NSMenuItem] = []
     var languageMode = 0 // 0 自动跟随系统 1 中文 2 English
     var languageItems: [NSMenuItem] = []
-    var loginModeItem: NSMenuItem?
     var smartFocusItem: NSMenuItem?
     var autoFitAspectItem: NSMenuItem?
     var loginModeActive = false
@@ -364,6 +575,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             selftestSceneFrames = [:]
             selftestSceneOpacity = [:]
             selftestSceneDisplayMode = [:]
+            edgeDockSide = "right"
+            edgeDockExpanded = false
         } else {
             // 三档显示模式兼容迁移：没有 displayMode key 时按旧的 ghost bool 迁移
             let hadDisplayMode = defaults.object(forKey: "displayMode") != nil
@@ -393,7 +606,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 "loginSavedOpacity": Double(kDefaultOpacity),
                 "sceneMode": 1,
                 "newsRefreshInterval": 0,
-                "novelLogStyle": false
+                "novelLogStyle": false,
+                "edgeDockSide": "right"
             ])
             let stored = CGFloat(defaults.double(forKey: "opacity"))
             let legacyOpacity = (stored >= 0.05 && stored <= 1.0) ? stored : kDefaultOpacity
@@ -448,11 +662,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 }
             }
             if loginModeActive {
-                // 上次退出时停在登录模式：启动后仍保持原色 + 可点击 + 不透明，⌥⇧B 才能真正切回摸鱼
+                // 上次退出时停在操作态：启动后仍保持原色 + 可点击 + 不透明，⌥T 才能真正切回摸鱼
                 displayMode = 0
                 clickThrough = false
                 opacity = 1.0
             }
+            let storedEdgeDockSide = defaults.string(forKey: "edgeDockSide") ?? "right"
+            edgeDockSide = storedEdgeDockSide == "left" ? "left" : "right"
+            edgeDockExpanded = false
         }
 
         // 线稿颜色「自动（跟随外观）」：监听系统深浅色切换，实时重套魔术布
@@ -460,6 +677,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self,
             selector: #selector(interfaceThemeChanged(_:)),
             name: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(screenParametersChanged(_:)),
+            name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
 
@@ -481,8 +704,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             restoreStateAndLoad()
             applyAlpha()
             window.orderFrontRegardless()
+            positionEdgeDock()
+            syncEdgeDockVisibility()
             applyGhost()
             refreshNewsAutoRefreshTimer()
+            applyMuted()
         }
     }
 
@@ -490,6 +716,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         DispatchQueue.main.async { [weak self] in
             guard let self = self, self.lineMode == 0 else { return }
             self.applyGhost()
+        }
+    }
+
+    @objc func screenParametersChanged(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            self?.positionEdgeDock()
         }
     }
 
@@ -623,18 +855,197 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         config.mediaTypesRequiringUserActionForPlayback = []
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
-        // 静音开关：页面脚本可能自己改 muted / 自动播放，这里在捕获阶段兜底。
-        let muteScript = WKUserScript(source: """
+        // 声音双向强同步：文档开始注入，递归扫描 document + open Shadow DOM，
+        // 捕获阶段监听 play / playing / loadedmetadata / volumechange，静音态持续锁死、 有声态自动保活。
+        let muteScript = WKUserScript(source: #"""
         (function () {
-          window.__stealthMuted = true;
-          document.addEventListener('play', function (event) {
-            var el = event.target;
-            if (el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO')) {
-              try { el.muted = !!window.__stealthMuted; } catch (e) {}
+          if (typeof window.__stealthMuted === 'undefined') {
+            window.__stealthMuted = true;
+          }
+          var applying = 0;
+
+          function isMedia(el) {
+            try {
+              if (!el || !el.tagName) return false;
+              var tag = String(el.tagName).toUpperCase();
+              return tag === 'VIDEO' || tag === 'AUDIO';
+            } catch (e) { return false; }
+          }
+
+          function bindRoot(root) {
+            if (!root || root.__stealthMuteRootBound) return;
+            root.__stealthMuteRootBound = true;
+            try {
+              root.addEventListener('play', onMuteEvent, true);
+              root.addEventListener('playing', onMuteEvent, true);
+              root.addEventListener('loadedmetadata', onMuteEvent, true);
+              root.addEventListener('volumechange', onMuteEvent, true);
+            } catch (e) {}
+            try {
+              if (muteObserver && root !== document && root.nodeType === 11) {
+                muteObserver.observe(root, { childList: true, subtree: true });
+              }
+            } catch (e) {}
+          }
+
+          function collectMedia(root, out, depth) {
+            out = out || [];
+            depth = depth || 0;
+            if (!root || depth > 10) return out;
+            bindRoot(root);
+            try {
+              var media = root.querySelectorAll ? root.querySelectorAll('video,audio') : [];
+              for (var i = 0; i < media.length; i++) {
+                var el = media[i];
+                if (el && out.indexOf(el) === -1) {
+                  out.push(el);
+                  bindRoot(el);
+                }
+              }
+              var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+              for (var k = 0; k < all.length; k++) {
+                var node = all[k];
+                if (node && node.shadowRoot) {
+                  collectMedia(node.shadowRoot, out, depth + 1);
+                }
+              }
+            } catch (e) {}
+            return out;
+          }
+
+          function enforceOnElement(el, mutedFlag) {
+            if (!isMedia(el)) return;
+            if (mutedFlag) {
+              if (!el.muted) {
+                try { el.muted = true; } catch (e) {}
+              }
+            } else {
+              if (!(el.volume > 0)) {
+                try { el.volume = 1.0; } catch (e) {}
+              }
+              if (el.muted) {
+                try { el.muted = false; } catch (e) {}
+              }
             }
-          }, true);
+          }
+
+          function onMuteEvent(event) {
+            try {
+              if (!event || event.__stealthMuteHandled) return;
+              event.__stealthMuteHandled = true;
+              var el = event.target;
+              if (!isMedia(el)) return;
+              if (applying > 0) return;
+              var mutedFlag = window.__stealthMuted !== false;
+              if (event.type === 'volumechange') {
+                if (mutedFlag) {
+                  if (!el.muted) { try { el.muted = true; } catch (e) {} }
+                } else if (el.muted) {
+                  try { el.muted = false; } catch (e) {}
+                  if (!(el.volume > 0)) { try { el.volume = 1.0; } catch (e) {} }
+                }
+                return;
+              }
+              window.__stealthApplyMute(mutedFlag);
+            } catch (e) {}
+          }
+
+          window.__stealthCollectMedia = function (root) {
+            return collectMedia(root || document, [], 0);
+          };
+
+          window.__stealthApplyMute = function (mutedFlag) {
+            var flag = (mutedFlag === true || mutedFlag === 1 || mutedFlag === 'true' || mutedFlag === '1');
+            window.__stealthMuted = flag;
+            if (applying > 0) return flag;
+            applying++;
+            try {
+              var list = collectMedia(document, [], 0);
+              for (var i = 0; i < list.length; i++) {
+                enforceOnElement(list[i], flag);
+              }
+            } finally {
+              applying--;
+            }
+            return flag;
+          };
+
+          var muteObserver = null;
+          var muteScanTimer = null;
+          var pendingMuteNodes = [];
+          function scanAddedNode(node, depth, mutedFlag) {
+            if (!node || depth > 10) return;
+            if (isMedia(node)) {
+              bindRoot(node);
+              enforceOnElement(node, mutedFlag);
+            }
+            try {
+              if (node.shadowRoot) {
+                bindRoot(node.shadowRoot);
+                var shadowList = collectMedia(node.shadowRoot, [], depth + 1);
+                for (var s = 0; s < shadowList.length; s++) enforceOnElement(shadowList[s], mutedFlag);
+              }
+            } catch (e) {}
+            try {
+              var children = node.children || [];
+              for (var c = 0; c < children.length; c++) scanAddedNode(children[c], depth + 1, mutedFlag);
+            } catch (e) {}
+          }
+          function queueMuteScan(nodes) {
+            if (!nodes || !nodes.length) return;
+            for (var i = 0; i < nodes.length; i++) {
+              var n = nodes[i];
+              if (n && pendingMuteNodes.indexOf(n) === -1) pendingMuteNodes.push(n);
+            }
+            if (muteScanTimer !== null) return;
+            muteScanTimer = setTimeout(function () {
+              muteScanTimer = null;
+              var list = pendingMuteNodes;
+              pendingMuteNodes = [];
+              if (applying > 0) {
+                queueMuteScan(list);
+                return;
+              }
+              applying++;
+              try {
+                var flag = window.__stealthMuted !== false;
+                for (var j = 0; j < list.length; j++) scanAddedNode(list[j], 0, flag);
+              } finally {
+                applying--;
+              }
+            }, 120);
+          }
+          function startMuteObserver() {
+            if (muteObserver || typeof MutationObserver === 'undefined') return;
+            try {
+              muteObserver = new MutationObserver(function (records) {
+                var added = [];
+                for (var i = 0; i < records.length; i++) {
+                  var r = records[i];
+                  if (!r || r.type !== 'childList' || !r.addedNodes) continue;
+                  for (var k = 0; k < r.addedNodes.length; k++) {
+                    var node = r.addedNodes[k];
+                    if (node && node.nodeType === 1) added.push(node);
+                  }
+                }
+                if (added.length) queueMuteScan(added);
+              });
+              var root = document.documentElement || document;
+              muteObserver.observe(root, { childList: true, subtree: true });
+            } catch (e) { muteObserver = null; }
+          }
+
+          startMuteObserver();
+          bindRoot(document);
+          try {
+            var initialMuted = window.__stealthMuted !== false;
+            var initList = collectMedia(document, [], 0);
+            for (var j = 0; j < initList.length; j++) {
+              enforceOnElement(initList[j], initialMuted);
+            }
+          } catch (e) {}
         })();
-        """, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        """#, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(muteScript)
 
         // 魔术布（线稿层）：给页面注入 SVG 边缘滤镜，把内容去色成只剩轮廓、背景透明。
@@ -1615,7 +2026,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         dragStrip = strip
 
         window = w
-        setupHandle()
+        setupEdgeDock()
         setupHUD()
         applyScreenShareProtection()
     }
@@ -1710,52 +2121,194 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         hudPanel?.orderOut(nil)
     }
 
-    // MARK: 外置拖动圆点
+    // MARK: 侧边可收起微圆点栏（Edge Dot Dock）
 
-    func setupHandle() {
-        guard let w = window else { return }
-        let size: CGFloat = 16
-        // 左右上角各一个：窗口贴屏幕右边时右下角的圆点会被夹进窗口里，左上角那个仍好抓。
-        for left in [true, false] {
-            let panel = HandlePanel(contentRect: NSRect(x: 0, y: 0, width: size, height: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            panel.level = w.level
-            panel.isOpaque = false
-            panel.backgroundColor = .clear
-            panel.hasShadow = false
-            panel.hidesOnDeactivate = false
-            panel.isReleasedWhenClosed = false
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            panel.isFloatingPanel = true
-            panel.becomesKeyOnlyIfNeeded = true
-            panel.ignoresMouseEvents = false
-            panel.titleVisibility = .hidden
-            panel.titlebarAppearsTransparent = true
-            let dot = HandleDotView(frame: NSRect(x: 0, y: 0, width: size, height: size))
-            dot.autoresizingMask = [.width, .height]
-            dot.onDrag = { [weak self] delta in self?.moveWindow(by: delta) }
-            panel.contentView = dot
-            w.addChildWindow(panel, ordered: .above)
-            handles.append(MiniHandle(panel: panel, dot: dot, left: left))
-        }
-        positionHandle()
+    var interactiveActive: Bool { !clickThrough || loginModeActive }
+
+    func edgeDockHeight(expanded: Bool) -> CGFloat {
+        expanded ? kEdgeDockDotHeight + CGFloat(kEdgeDockActionCount) * kEdgeDockActionRowHeight : kEdgeDockDotHeight
     }
 
-    func positionHandle() {
-        guard let window = window else { return }
-        let f = window.frame
-        for h in handles {
-            let size = h.panel.frame.width
-            let anchorX = h.left ? f.minX : f.maxX
-            var origin = NSPoint(x: anchorX - size / 2, y: f.maxY - size / 2)
-            if let screen = NSScreen.screens.first(where: { $0.frame.intersects(f) }) {
-                let v = screen.visibleFrame
-                if v.width > size + 4, v.height > size + 4 {
-                    origin.x = min(max(origin.x, v.minX + 2), v.maxX - size - 2)
-                    origin.y = min(max(origin.y, v.minY + 2), v.maxY - size - 2)
-                }
-            }
-            h.panel.setFrame(NSRect(origin: origin, size: NSSize(width: size, height: size)), display: false)
+    func setupEdgeDock() {
+        guard let w = window, edgeDockPanel == nil else { return }
+        let size = NSSize(width: kEdgeDockWidth, height: edgeDockHeight(expanded: edgeDockExpanded))
+        let panel = EdgeDockPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = .floating
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.isMovable = false
+        panel.isMovableByWindowBackground = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.ignoresMouseEvents = false
+        panel.animationBehavior = .none
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.acceptsMouseMovedEvents = true
+        panel.sharingType = hideFromScreenShare ? .none : .readOnly
+
+        let view = EdgeDockView(frame: NSRect(origin: .zero, size: size))
+        view.autoresizingMask = [.width, .height]
+        view.onDrag = { [weak self] delta in self?.moveWindow(by: delta) }
+        view.onDragEnd = { [weak self] in
+            guard let self = self else { return }
+            self.scheduleSaveFrame()
+            self.flushSaveFrame()
         }
+        view.onMainDotClick = { [weak self] in self?.toggleEdgeDockExpanded() }
+        view.onAction = { [weak self] index in self?.handleEdgeDockAction(index) }
+        panel.contentView = view
+        w.addChildWindow(panel, ordered: .above)
+        edgeDockPanel = panel
+        edgeDockView = view
+        refreshEdgeDock()
+        positionEdgeDock()
+    }
+
+    func positionEdgeDock() {
+        guard let window = window, let panel = edgeDockPanel else { return }
+        let width = kEdgeDockWidth
+        let height = edgeDockHeight(expanded: edgeDockExpanded)
+        let size = NSSize(width: width, height: height)
+        let f = window.frame
+        let screen = NSScreen.screens.first(where: { $0.frame.intersects(f) })
+        let visible = screen?.visibleFrame
+        let onLeft = edgeDockSide == "left"
+        var originX: CGFloat
+        if onLeft {
+            originX = f.minX - width
+            if let v = visible, originX < v.minX + 2 {
+                // 贴在屏幕左边缘会出屏：自动紧贴主窗口内缘
+                originX = f.minX + 2
+            }
+        } else {
+            originX = f.maxX
+            if let v = visible, originX + width > v.maxX - 2 {
+                // 贴在屏幕右边缘会出屏：自动紧贴主窗口内缘
+                originX = f.maxX - width - 2
+            }
+        }
+        var originY = f.maxY - height
+        if let v = visible, v.width > width + 4, v.height > height + 4 {
+            originX = min(max(originX, v.minX + 2), v.maxX - width - 2)
+            originY = min(max(originY, v.minY + 2), v.maxY - height - 2)
+        }
+        let frame = NSRect(x: floor(originX), y: floor(originY), width: width, height: height)
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+        }
+        if let view = edgeDockView {
+            let bounds = NSRect(origin: .zero, size: size)
+            if view.frame != bounds {
+                view.frame = bounds
+                view.needsDisplay = true
+            }
+            if view.isExpanded != edgeDockExpanded {
+                view.isExpanded = edgeDockExpanded
+            }
+        }
+    }
+
+    func syncEdgeDockVisibility() {
+        guard let window = window, let panel = edgeDockPanel else { return }
+        if window.isVisible {
+            panel.orderFrontRegardless()
+        } else {
+            panel.orderOut(nil)
+        }
+    }
+
+    func toggleEdgeDockExpanded() {
+        edgeDockExpanded.toggle()
+        positionEdgeDock()
+        refreshEdgeDock()
+    }
+
+    func toggleEdgeDockSide() {
+        edgeDockSide = edgeDockSide == "left" ? "right" : "left"
+        if !selftest { defaults.set(edgeDockSide, forKey: "edgeDockSide") }
+        positionEdgeDock()
+        refreshEdgeDock()
+        updateMenuStates()
+        flash(edgeDockSide == "left" ? L("侧边小点：左侧", "Edge Dots: Left") : L("侧边小点：右侧", "Edge Dots: Right"))
+    }
+
+    func refreshEdgeDock() {
+        guard let view = edgeDockView else { return }
+        view.isExpanded = edgeDockExpanded
+        view.interactiveActive = interactiveActive
+        view.muted = muted
+        view.mainTooltip = L("拖动移动窗口 · 单击展开/收起", "Drag to Move · Click to Expand/Collapse")
+        let isNovel: Bool
+        if case .novel = currentSource { isNovel = true } else { isNovel = false }
+        let toggleTip = interactiveActive
+            ? L("回归摸鱼（⌥T）", "Back to Stealth (⌥T)")
+            : L("操作网页（⌥T）", "Interactive (⌥T)")
+        let disguiseTip: String
+        if isNovel {
+            disguiseTip = novelLogStyle
+                ? L("小说皮肤：终端日志 · 点击切换（⌥G）", "Novel Skin: Terminal Log · Click to switch (⌥G)")
+                : L("小说皮肤：纯净文字 · 点击切换（⌥G）", "Novel Skin: Clean Text · Click to switch (⌥G)")
+        } else {
+            disguiseTip = L("换伪装：线稿 / 灰度 / 原色（⌥G）", "Change Disguise: Sketch / Gray / Color (⌥G)")
+        }
+        let muteTip = muted ? L("取消静音（⌥M）", "Unmute (⌥M)") : L("静音（⌥M）", "Mute (⌥M)")
+        view.actionTooltips = [
+            toggleTip,
+            disguiseTip,
+            muteTip,
+            L("换内容：链接 / 本地视频 / 小说", "Change Content: Link / Video / Novel"),
+            L("隐藏窗口并暂停（⌥H）", "Hide & Pause (⌥H)")
+        ]
+        let toggleSymbol = interactiveActive ? "hand.point.up.left.fill" : "hand.point.up.left"
+        let disguiseSymbol: String
+        if isNovel {
+            disguiseSymbol = novelLogStyle ? "terminal.fill" : "book.fill"
+        } else {
+            switch displayMode {
+            case 1: disguiseSymbol = "pencil.tip"
+            case 2: disguiseSymbol = "circle.righthalf.filled"
+            default: disguiseSymbol = "paintbrush.pointed.fill"
+            }
+        }
+        view.actionSymbols = [
+            toggleSymbol,
+            disguiseSymbol,
+            muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+            "folder.fill",
+            "eye.slash.fill"
+        ]
+        view.refreshTooltip()
+        view.needsDisplay = true
+    }
+
+    func handleEdgeDockAction(_ index: Int) {
+        switch index {
+        case 1: toggleInteractiveMode()
+        case 2: toggleGhost()
+        case 3: toggleMute()
+        case 4: showEdgeContentMenu()
+        case 5: hideWindow()
+        default: break
+        }
+    }
+
+    func showEdgeContentMenu() {
+        let menu = NSMenu()
+        let link = NSMenuItem(title: L("打开 / 粘贴链接…", "Open / Paste Link…"), action: #selector(actionEdgeDockOpenLink), keyEquivalent: "")
+        link.target = self
+        menu.addItem(link)
+        let video = NSMenuItem(title: L("打开本地视频…", "Open Local Video…"), action: #selector(actionEdgeDockOpenVideo), keyEquivalent: "")
+        video.target = self
+        menu.addItem(video)
+        let novel = NSMenuItem(title: L("打开本地小说 (.txt)…", "Open Local Novel (.txt)…"), action: #selector(actionEdgeDockOpenNovel), keyEquivalent: "")
+        novel.target = self
+        menu.addItem(novel)
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
     func moveWindow(by delta: CGSize) {
@@ -1764,7 +2317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         origin.x += delta.width
         origin.y += delta.height
         window.setFrameOrigin(origin)
-        positionHandle()
+        positionEdgeDock()
         scheduleSaveFrame()
     }
 
@@ -1827,13 +2380,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func windowDidMove(_ notification: Notification) {
-        positionHandle()
+        positionEdgeDock()
         scheduleSaveFrame()
     }
-    func windowDidResize(_ notification: Notification) { positionHandle() }
+    func windowDidResize(_ notification: Notification) { positionEdgeDock() }
     func windowDidEndLiveResize(_ notification: Notification) {
-        positionHandle()
+        positionEdgeDock()
         flushSaveFrame()
+    }
+    func windowDidChangeScreen(_ notification: Notification) {
+        positionEdgeDock()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -1855,6 +2411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         defaults.set(autoFitAspect, forKey: "autoFitAspect")
         defaults.set(lineMode, forKey: "lineMode")
         defaults.set(languageMode, forKey: "languageMode")
+        defaults.set(edgeDockSide, forKey: "edgeDockSide")
         defaults.set(loginModeActive, forKey: "loginModeActive")
         defaults.set(loginSavedDisplayMode, forKey: "loginSavedDisplayMode")
         defaults.set(loginSavedDisplayMode != 0, forKey: "loginSavedGhost") // 兼容旧版本
@@ -1948,12 +2505,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         defaults.set(displayMode, forKey: "sceneDisplayMode_\(mode.rawValue)")
     }
 
-    /// 切换场景前静默退出登录模式，恢复摸鱼态参数，避免把不透明原色写进旧场景记忆
-    func exitLoginModeSilently() {
+    /// 切换场景前静默退出操作态，恢复摸鱼态参数，避免把不透明原色写进旧场景记忆
+    func exitInteractiveModeSilently() {
         guard loginModeActive else { return }
         loginModeActive = false
         displayMode = loginSavedDisplayMode
-        clickThrough = loginSavedClickThrough
+        clickThrough = true
         opacity = loginSavedOpacity
         if displayMode == 0 && !clickThrough && opacity >= 0.999 {
             displayMode = kDefaultDisplayMode
@@ -1969,13 +2526,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if mode == sceneMode {
             applyAlpha()
             applyGhost()
-            positionHandle()
+            positionEdgeDock()
+            applyMuted()
             refreshNewsAutoRefreshTimer()
             updateMenuStates()
             if announce { flash(L("模式：", "Mode: ") + sceneTitle(mode)) }
             return
         }
-        exitLoginModeSilently()
+        exitInteractiveModeSilently()
         // 先保存旧场景的 frame / opacity / displayMode
         frameSaveWork?.cancel()
         frameSaveWork = nil
@@ -1991,7 +2549,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         displayMode = storedSceneDisplayMode(mode) ?? mode.defaultDisplayMode
         applyAlpha()
         applyGhost()
-        positionHandle()
+        positionEdgeDock()
+        applyMuted()
         refreshNewsAutoRefreshTimer()
         saveState()
         updateMenuStates()
@@ -2088,6 +2647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         saveState()
         window.orderFrontRegardless()
         applyGhost()
+        applyMuted()
         refreshNewsAutoRefreshTimer()
     }
 
@@ -2238,7 +2798,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applyScreenShareProtection() {
         let type: NSWindow.SharingType = hideFromScreenShare ? .none : .readOnly
         window?.sharingType = type
-        for handle in handles { handle.panel.sharingType = type }
+        edgeDockPanel?.sharingType = type
         hudPanel?.sharingType = type
     }
 
@@ -2250,11 +2810,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         flash(hideFromScreenShare ? L("防投屏隐身：开", "Screen-share stealth: On") : L("防投屏隐身：关", "Screen-share stealth: Off"))
     }
 
+    private func leaveInteractiveForManualAdjust() {
+        guard loginModeActive else { return }
+        loginModeActive = false
+        clickThrough = true
+        applyClickThrough()
+    }
+
     func setOpacity(_ value: CGFloat, quiet: Bool = false) {
-        if loginModeActive { loginModeActive = false }
+        if loginModeActive { leaveInteractiveForManualAdjust() }
         let stepped = (value * 20).rounded() / 20
         opacity = min(1.0, max(0.05, stepped))
         applyAlpha()
+        updateStatusIcon()
         saveState()
         updateMenuStates()
         if !quiet { flash("\(Int((opacity * 100).rounded()))%") }
@@ -2264,23 +2832,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         setOpacity(opacity + delta)
     }
 
-    func setClickThrough(_ value: Bool, announce: Bool) {
-        if loginModeActive { loginModeActive = false }
-        clickThrough = value
-        applyClickThrough()
-        if !value && announce {
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
-        }
-        saveState()
-        updateStatusIcon()
-        updateMenuStates()
-        if announce { flash(value ? L("穿透开", "Click-through: On") : L("穿透关", "Click-through: Off")) }
-    }
-
-    func toggleClickThrough() {
-        setClickThrough(!clickThrough, announce: true)
-    }
+    func toggleClickThrough() { toggleInteractiveMode() }
 
     func showWindow() {
         if !clickThrough {
@@ -2291,7 +2843,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         // 窗口重新可见后恢复魔术布、网页视频轮询与本地 ghostTimer
         applyGhost()
+        applyMuted()
         refreshNewsAutoRefreshTimer()
+        positionEdgeDock()
+        syncEdgeDockVisibility()
         updateMenuStates()
     }
 
@@ -2301,7 +2856,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             webView?.evaluateJavaScript("window.__stealthNovelPauseAutoScroll && window.__stealthNovelPauseAutoScroll()", completionHandler: nil)
         }
         hideHUD()
+        if edgeDockExpanded {
+            edgeDockExpanded = false
+            refreshEdgeDock()
+        }
         window.orderOut(nil)
+        syncEdgeDockVisibility()
         // 窗口隐藏后停止本地 ghostTimer、网页魔术布视频轮询与新闻定时刷新
         newsAutoRefreshTimer?.invalidate()
         newsAutoRefreshTimer = nil
@@ -2323,7 +2883,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func pauseWebMedia() {
-        evaluateInAllFrames("document.querySelectorAll('video,audio').forEach(function(v){try{v.pause()}catch(e){}});")
+        let js = """
+        (function () {
+          var list = [];
+          if (typeof window.__stealthCollectMedia === 'function') {
+            try { list = window.__stealthCollectMedia(document) || []; } catch (e) { list = []; }
+          }
+          if (!list.length) {
+            try { list = Array.prototype.slice.call(document.querySelectorAll('video,audio')); } catch (e) { list = []; }
+          }
+          for (var i = 0; i < list.length; i++) {
+            try { list[i].pause(); } catch (e) {}
+          }
+        })();
+        """
+        evaluateInAllFrames(js)
     }
 
     func pauseMedia() {
@@ -2331,10 +2905,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         pauseWebMedia()
     }
 
+    func mutedSyncJS() -> String {
+        let flag = muted ? "true" : "false"
+        return """
+        (function () {
+          window.__stealthMuted = \(flag);
+          if (typeof window.__stealthApplyMute === 'function') {
+            window.__stealthApplyMute(\(flag));
+            return true;
+          }
+          var list = document.querySelectorAll('video,audio');
+          for (var i = 0; i < list.length; i++) {
+            try { list[i].muted = \(flag); } catch (e) {}
+          }
+          return false;
+        })()
+        """
+    }
+
+    func applyMutedToFrame(_ frame: WKFrameInfo?) {
+        let js = mutedSyncJS()
+        if let frame = frame {
+            if frame.isMainFrame {
+                webView?.evaluateJavaScript(js, completionHandler: nil)
+            } else {
+                webView?.evaluateJavaScript(js, in: frame, in: .page, completionHandler: nil)
+            }
+        } else {
+            webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
     func applyMuted() {
         player?.isMuted = muted
-        let flag = muted ? "true" : "false"
-        evaluateInAllFrames("window.__stealthMuted = \(flag); document.querySelectorAll('video,audio').forEach(function (v) { try { v.muted = \(flag); } catch (e) {} });")
+        applyMutedToFrame(nil)
+        for frame in ghostFrames where !frame.isMainFrame {
+            applyMutedToFrame(frame)
+        }
+        refreshEdgeDock()
     }
 
     func setMuted(_ value: Bool, announce: Bool = true) {
@@ -2538,7 +3146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let fitted = computeFittedFrame(current: current, aspect: aspect, visibleScreen: visible)
         if abs(fitted.width - current.width) <= 6 && abs(fitted.height - current.height) <= 6 { return }
         window.setFrame(fitted, display: true, animate: false)
-        positionHandle()
+        positionEdgeDock()
         scheduleSaveFrame()
         if announce { flash(L("已贴合 \(aspectLabel(aspect))", "Fitted to \(aspectLabel(aspect))")) }
     }
@@ -2649,6 +3257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             applyGhostJS(mode: mode, rgb: color, scene: sceneMode.rawValue, frame: frame)
             applySmartFocusJS(frame: frame, attempt: 0)
         }
+        applyMuted()
     }
 
     func displayModeTitle(_ mode: Int) -> String {
@@ -2660,10 +3269,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func setDisplayMode(_ mode: Int, announce: Bool = true) {
-        if loginModeActive { loginModeActive = false }
+        if loginModeActive { leaveInteractiveForManualAdjust() }
         let clamped = max(0, min(2, mode))
         displayMode = clamped
         applyGhost()
+        updateStatusIcon()
         saveState()
         updateMenuStates()
         if announce { flash(L("魔术布：", "Magic Cloth: ") + displayModeTitle(clamped)) }
@@ -2671,7 +3281,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// ⌥G：线稿(1) → 灰度隐身(2) → 原色(0) → 线稿(1)
     func cycleDisplayMode(announce: Bool = true) {
-        if loginModeActive { loginModeActive = false }
         let next: Int
         switch displayMode {
         case 1: next = 2
@@ -2694,46 +3303,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         cycleDisplayMode()
     }
 
-    func toggleLoginMode() {
+    func toggleInteractiveMode() {
         if !loginModeActive {
             // 如果当前已经是「原色 + 可点击 + 不透明」（例如手动改过，或从旧版本/默认值启动），
             // 这个状态不能当作“摸鱼原状态”存下来，否则退出登录模式时还是原样、看起来像没恢复。
             let alreadyLoginState = displayMode == 0 && !clickThrough && opacity >= 0.999
             loginSavedDisplayMode = alreadyLoginState ? kDefaultDisplayMode : displayMode
-            loginSavedClickThrough = alreadyLoginState ? true : clickThrough
+            loginSavedClickThrough = true
             loginSavedOpacity = alreadyLoginState ? kDefaultOpacity : opacity
             loginModeActive = true
-            displayMode = 0
-            applyGhost()
             clickThrough = false
-            applyClickThrough()
+            displayMode = 0
             opacity = 1.0
+            applyGhost()
+            applyClickThrough()
             applyAlpha()
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             saveState()
             updateStatusIcon()
             updateMenuStates()
-            flash(L("登录模式：原色 + 可点击", "Login Mode: Color + Clickable"))
+            positionEdgeDock()
+            syncEdgeDockVisibility()
+            refreshEdgeDock()
+            flash(L("操作态：可点击", "Interactive: Clickable"))
         } else {
             loginModeActive = false
             displayMode = loginSavedDisplayMode
-            clickThrough = loginSavedClickThrough
             opacity = loginSavedOpacity
-            if displayMode == 0 && !clickThrough && opacity >= 0.999 {
-                displayMode = kDefaultDisplayMode
-                clickThrough = true
-                opacity = kDefaultOpacity
-            }
+            clickThrough = true
             applyGhost()
             applyClickThrough()
             applyAlpha()
             saveState()
             updateStatusIcon()
             updateMenuStates()
-            flash(L("已恢复摸鱼", "Back to Stealth"))
+            positionEdgeDock()
+            syncEdgeDockVisibility()
+            refreshEdgeDock()
+            flash(L("摸鱼态：穿透隐身", "Stealth: Click-through"))
         }
     }
+
+    // 兼容旧快捷键/入口名称：统一走二态切换
+    func toggleLoginMode() { toggleInteractiveMode() }
 
     func setLineMode(_ mode: Int) {
         lineMode = max(0, min(2, mode))
@@ -2837,10 +3450,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(visibility)
         visibilityItem = visibility
 
-        let click = NSMenuItem(title: L("鼠标穿透", "Click-Through"), action: #selector(actionToggleClickThrough), keyEquivalent: "")
-        click.target = self
-        menu.addItem(click)
-        clickThroughItem = click
+        let interactive = NSMenuItem(title: L("操作网页 / 回归摸鱼（⌥T）", "Interactive / Stealth (⌥T)"), action: #selector(actionToggleInteractiveMode), keyEquivalent: "")
+        interactive.target = self
+        menu.addItem(interactive)
+        interactiveModeItem = interactive
+
+        let edgeSide = NSMenuItem(title: L("侧边小点：右侧 / 左侧", "Edge Dots: Right / Left"), action: #selector(actionToggleEdgeDockSide), keyEquivalent: "")
+        edgeSide.target = self
+        menu.addItem(edgeSide)
+        edgeDockSideItem = edgeSide
 
         let mute = NSMenuItem(title: L("静音", "Mute"), action: #selector(actionToggleMute), keyEquivalent: "")
         mute.target = self
@@ -2919,11 +3537,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let prevItem = NSMenuItem(title: L("上一条 / 快退 10s　⌥↑", "Prev / Rewind 10s　⌥↑"), action: #selector(actionPrevItem), keyEquivalent: "")
         prevItem.target = self
         menu.addItem(prevItem)
-
-        let loginMode = NSMenuItem(title: L("登录模式（原色 + 可点击 + 不透明）　⌥⇧B", "Login Mode (Color + Clickable + Opaque)　⌥⇧B"), action: #selector(actionToggleLoginMode), keyEquivalent: "")
-        loginMode.target = self
-        menu.addItem(loginMode)
-        loginModeItem = loginMode
 
         let lineRoot = NSMenuItem(title: L("线稿颜色", "Sketch Line Color"), action: nil, keyEquivalent: "")
         let lineMenu = NSMenu(title: L("线稿颜色", "Sketch Line Color"))
@@ -3023,20 +3636,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func updateStatusIcon() {
         guard let button = statusItem?.button else { return }
-        let name = clickThrough ? "play.rectangle" : "play.rectangle.fill"
+        let active = interactiveActive
+        let name = active ? "play.rectangle.fill" : "play.rectangle"
         if let image = NSImage(systemSymbolName: name, accessibilityDescription: L("摸鱼播放器", "LazyScout")) {
             image.isTemplate = true
             button.image = image
         }
-        button.toolTip = clickThrough
-            ? L("摸鱼播放器 · 鼠标穿透中（⌥T 切换交互）", "LazyScout · Click-through (⌥T to interact)")
-            : L("摸鱼播放器 · 可交互（⌥T 开启穿透）", "LazyScout · Interactive (⌥T for click-through)")
+        button.toolTip = active
+            ? L("摸鱼播放器 · 操作态（⌥T 回归摸鱼）", "LazyScout · Interactive (⌥T for stealth)")
+            : L("摸鱼播放器 · 摸鱼态穿透中（⌥T 进入操作态）", "LazyScout · Stealth click-through (⌥T to interact)")
     }
 
     func updateMenuStates() {
         visibilityItem?.title = (window?.isVisible ?? false) ? L("隐藏窗口　⌥H", "Hide Window　⌥H") : L("显示窗口　⌥H", "Show Window　⌥H")
-        clickThroughItem?.state = clickThrough ? .on : .off
-        clickThroughItem?.title = clickThrough ? L("鼠标穿透（已开启）", "Click-Through (On)") : L("鼠标穿透（已关闭）", "Click-Through (Off)")
+        interactiveModeItem?.state = interactiveActive ? .on : .off
+        interactiveModeItem?.title = L("操作网页 / 回归摸鱼（⌥T）", "Interactive / Stealth (⌥T)")
+        edgeDockSideItem?.title = L("侧边小点：右侧 / 左侧", "Edge Dots: Right / Left")
         muteItem?.state = muted ? .on : .off
         muteItem?.title = muted ? L("静音（⌥M）", "Muted (⌥M)") : L("有声音（⌥M）", "Sound On (⌥M)")
         for item in displayModeItems { item.state = item.tag == displayMode ? .on : .off }
@@ -3045,8 +3660,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         hideFromScreenShareItem?.state = hideFromScreenShare ? .on : .off
         hideFromScreenShareItem?.title = hideFromScreenShare ? L("防投屏/防录屏隐身（已开启）", "Hide from Screen Share/Recording (On)") : L("防投屏/防录屏隐身（已关闭）", "Hide from Screen Share/Recording (Off)")
         for item in lineModeItems { item.state = item.tag == lineMode ? .on : .off }
-        loginModeItem?.state = loginModeActive ? .on : .off
-        loginModeItem?.title = L("登录模式（原色 + 可点击 + 不透明）　⌥⇧B", "Login Mode (Color + Clickable + Opaque)　⌥⇧B")
         smartFocusItem?.state = smartFocus ? .on : .off
         autoFitAspectItem?.state = autoFitAspect ? .on : .off
         for item in languageItems { item.state = item.tag == languageMode ? .on : .off }
@@ -3054,6 +3667,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         for item in opacityMenuItems {
             item.state = item.tag == percent ? .on : .off
         }
+        refreshEdgeDock()
     }
 
     func flash(_ text: String) {
@@ -3110,13 +3724,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let hotKey = HotKey(rawValue: id) else { return }
         switch hotKey {
         case .showHide: toggleVisibility()
-        case .clickThrough: toggleClickThrough()
+        case .clickThrough: toggleInteractiveMode()
         case .opacityDown: stepOpacity(-kOpacityStep)
         case .opacityUp: stepOpacity(kOpacityStep)
         case .clipboard: loadClipboard()
         case .mute: toggleMute()
         case .ghost: toggleGhost()
-        case .loginMode: toggleLoginMode()
+        case .loginMode: toggleInteractiveMode()
         case .playPause: togglePlayPause()
         case .nextItem: nextItem()
         case .prevItem: prevItem()
@@ -3329,7 +3943,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // MARK: 菜单动作
 
     @objc func actionToggleVisibility() { toggleVisibility() }
-    @objc func actionToggleClickThrough() { toggleClickThrough() }
+    @objc func actionToggleInteractiveMode() { toggleInteractiveMode() }
+    @objc func actionToggleEdgeDockSide() { toggleEdgeDockSide() }
     @objc func actionToggleMute() { toggleMute() }
     @objc func actionToggleGhost() { toggleGhost() }
     @objc func actionSetDisplayMode(_ sender: NSMenuItem) { setDisplayMode(sender.tag) }
@@ -3343,7 +3958,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func actionTogglePlayPause() { togglePlayPause() }
     @objc func actionNextItem() { nextItem() }
     @objc func actionPrevItem() { prevItem() }
-    @objc func actionToggleLoginMode() { toggleLoginMode() }
+    @objc func actionEdgeDockOpenLink() { openLinkPrompt() }
+    @objc func actionEdgeDockOpenVideo() { openLocalVideo() }
+    @objc func actionEdgeDockOpenNovel() { openLocalNovelPanel() }
     @objc func actionSetLineMode(_ sender: NSMenuItem) { setLineMode(sender.tag) }
     @objc func actionToggleSmartFocus() { toggleSmartFocus() }
     @objc func actionToggleAutoFitAspect() { toggleAutoFitAspect() }
@@ -3358,7 +3975,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc func actionResetFrame() {
         window.setFrame(defaultFrame(for: sceneMode), display: true)
-        positionHandle()
+        positionEdgeDock()
         saveFrame()
     }
 
@@ -3501,6 +4118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         applyAlpha()
         applyGhost()
+        applyMuted()
         refreshNewsAutoRefreshTimer()
         saveState()
     }
@@ -3515,6 +4133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         saveState()
         window.orderFrontRegardless()
         applyGhost()
+        applyMuted()
         refreshNewsAutoRefreshTimer()
     }
 
@@ -3594,6 +4213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         saveState()
         window.orderFrontRegardless()
         applyGhost()
+        applyMuted()
         refreshNewsAutoRefreshTimer()
     }
 
@@ -3666,64 +4286,182 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         selftestRecord("window.spaces", window.collectionBehavior.contains(.canJoinAllSpaces) && window.collectionBehavior.contains(.fullScreenAuxiliary), "\(window.collectionBehavior.rawValue)")
         selftestRecord("window.clickThrough.default", window.ignoresMouseEvents, "ignores=\(window.ignoresMouseEvents)")
         selftestRecord("window.frame", window.frame.width >= 200 && window.frame.height >= 200, NSStringFromRect(window.frame))
-        // 外置拖动圆点：左上/右上各一个，独立不抢焦点的小面板，始终接鼠标；跟主窗口位置走；拖动改变主窗口原点
-        positionHandle()
-        let baseFrame = window.frame
-        var handlePlaced = handles.count == 2 && window.ignoresMouseEvents == true
-        for h in handles {
-            let hf = h.panel.frame
-            let anchorX = h.left ? baseFrame.minX : baseFrame.maxX
-            if h.panel.parent !== window || h.panel.ignoresMouseEvents || abs(hf.midX - anchorX) > 1.5 || abs(hf.midY - baseFrame.maxY) > 1.5 {
-                handlePlaced = false
-            }
+        // 侧边可收起微圆点栏（Edge Dot Dock）：默认收起单点、展开 5 个操作按钮、再次点击收起、拖动跟随与左右切换
+        let dockScreen = NSScreen.main ?? NSScreen.screens.first
+        let dockVisible = dockScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let originalFrameForDock = window.frame
+        let dockTestW = min(520, max(240, dockVisible.width - 240))
+        let dockTestH = min(360, max(220, dockVisible.height - 180))
+        let dockTestFrame = NSRect(
+            x: dockVisible.minX + max(40, (dockVisible.width - dockTestW) / 2 - 120),
+            y: dockVisible.minY + max(40, (dockVisible.height - dockTestH) / 2 - 80),
+            width: dockTestW,
+            height: dockTestH
+        )
+        window.setFrame(dockTestFrame, display: false)
+        edgeDockSide = "right"
+        edgeDockExpanded = false
+        refreshEdgeDock()
+        positionEdgeDock()
+        if let dockPanel = edgeDockPanel, let dockView = edgeDockView {
+            let dockBaseOK = dockPanel.parent === window
+                && !dockPanel.ignoresMouseEvents
+                && !dockPanel.isOpaque
+                && !dockPanel.hasShadow
+                && dockPanel.level == .floating
+                && dockPanel.collectionBehavior.contains(.canJoinAllSpaces)
+                && dockPanel.collectionBehavior.contains(.fullScreenAuxiliary)
+                && dockPanel.sharingType == (hideFromScreenShare ? NSWindow.SharingType.none : NSWindow.SharingType.readOnly)
+            let collapsedOK = !edgeDockExpanded
+                && !dockView.isExpanded
+                && dockView.visibleDotCount == 1
+                && dockView.visibleActionButtonCount == 0
+                && dockView.actionButtonCount == kEdgeDockActionCount
+                && abs(dockPanel.frame.width - kEdgeDockWidth) < 0.5
+                && abs(dockPanel.frame.height - kEdgeDockDotHeight) < 0.5
+            let rightPlaceOK = abs(dockPanel.frame.maxY - window.frame.maxY) <= 1.0
+                && abs(dockPanel.frame.minX - window.frame.maxX) <= 1.0
+                && dockPanel.frame.minX >= dockVisible.minX - 0.5
+                && dockPanel.frame.maxX <= dockVisible.maxX + 0.5
+                && dockPanel.frame.minY >= dockVisible.minY - 0.5
+                && dockPanel.frame.maxY <= dockVisible.maxY + 0.5
+            selftestRecord("edgeDock.defaultCollapsed", dockBaseOK && collapsedOK && rightPlaceOK, "base=\(dockBaseOK) collapsed=\(collapsedOK) right=\(rightPlaceOK) frame=\(NSStringFromRect(dockPanel.frame))")
+
+            dockView.onMainDotClick?()
+            let expandedHeight = kEdgeDockDotHeight + CGFloat(kEdgeDockActionCount) * kEdgeDockActionRowHeight
+            let expandedOK = edgeDockExpanded
+                && dockView.isExpanded
+                && dockView.visibleDotCount == 6
+                && dockView.visibleActionButtonCount == 5
+                && abs(dockPanel.frame.height - expandedHeight) < 0.5
+                && abs(dockPanel.frame.maxY - window.frame.maxY) <= 1.0
+                && dockPanel.frame.minY >= dockVisible.minY - 0.5
+            dockView.onMainDotClick?()
+            let reCollapsedOK = !edgeDockExpanded
+                && !dockView.isExpanded
+                && dockView.visibleDotCount == 1
+                && abs(dockPanel.frame.height - kEdgeDockDotHeight) < 0.5
+            selftestRecord("edgeDock.expandCollapse", expandedOK && reCollapsedOK, "expanded=\(expandedOK) collapsed=\(reCollapsedOK)")
+
+            let originBefore = window.frame.origin
+            moveWindow(by: CGSize(width: -40, height: -30))
+            let movedOrigin = window.frame.origin
+            let movedOK = abs(movedOrigin.x - originBefore.x + 40) < 0.5 && abs(movedOrigin.y - originBefore.y + 30) < 0.5
+            let followsOK = abs(dockPanel.frame.maxY - window.frame.maxY) <= 1.0
+                && abs(dockPanel.frame.minX - window.frame.maxX) <= 1.0
+            moveWindow(by: CGSize(width: 40, height: 30))
+            let restoredOK = abs(window.frame.origin.x - originBefore.x) < 0.5 && abs(window.frame.origin.y - originBefore.y) < 0.5
+            selftestRecord("edgeDock.drag", movedOK && followsOK && restoredOK && kEdgeDockDragThreshold == 3, "moved=\(movedOK) follows=\(followsOK) restored=\(restoredOK) threshold=\(kEdgeDockDragThreshold)")
+
+            toggleEdgeDockSide()
+            let leftOK = edgeDockSide == "left"
+                && abs(dockPanel.frame.maxX - window.frame.minX) <= 1.0
+                && abs(dockPanel.frame.maxY - window.frame.maxY) <= 1.0
+                && dockPanel.frame.minX >= dockVisible.minX - 0.5
+            toggleEdgeDockSide()
+            let backRightOK = edgeDockSide == "right" && abs(dockPanel.frame.minX - window.frame.maxX) <= 1.0
+            selftestRecord("edgeDock.side", leftOK && backRightOK, "left=\(leftOK) right=\(backRightOK) side=\(edgeDockSide)")
+        } else {
+            selftestRecord("edgeDock.panel", false, "edge dock not created")
         }
-        let handleDetail = handles.map { "\($0.left ? "left" : "right")=\(NSStringFromRect($0.panel.frame))" }.joined(separator: " ")
-        selftestRecord("handle.placement", handlePlaced, "\(handleDetail) window=\(NSStringFromRect(baseFrame))")
-        let originBefore = window.frame.origin
-        moveWindow(by: CGSize(width: -40, height: -30))
-        let movedOrigin = window.frame.origin
-        let movedOK = abs(movedOrigin.x - originBefore.x + 40) < 0.5 && abs(movedOrigin.y - originBefore.y + 30) < 0.5
-        var followsOK = true
-        for h in handles {
-            let hf = h.panel.frame
-            let anchorX = h.left ? window.frame.minX : window.frame.maxX
-            if abs(hf.midX - anchorX) > 1.5 || abs(hf.midY - window.frame.maxY) > 1.5 { followsOK = false }
-        }
-        moveWindow(by: CGSize(width: 40, height: 30))
-        let restoredOK = abs(window.frame.origin.x - originBefore.x) < 0.5 && abs(window.frame.origin.y - originBefore.y) < 0.5
-        selftestRecord("handle.drag", movedOK && followsOK && restoredOK, "moved=\(movedOK) follows=\(followsOK) restored=\(restoredOK)")
+        window.setFrame(originalFrameForDock, display: false)
+        positionEdgeDock()
         selftestRecord("webview.ua", (webView.customUserAgent ?? "").contains("Safari/605.1.15"), webView.customUserAgent ?? "nil")
         selftestRecord("webview.autoplay", webView.configuration.mediaTypesRequiringUserActionForPlayback.isEmpty, "\(webView.configuration.mediaTypesRequiringUserActionForPlayback)")
         selftestRecord("bundle.startPage", Bundle.main.url(forResource: "start", withExtension: "html") != nil, Bundle.main.resourcePath ?? "nil")
         selftestRecord("bundle.novelPage", Bundle.main.url(forResource: "novel", withExtension: "html") != nil, Bundle.main.resourcePath ?? "nil")
 
-        // 鼠标穿透切换
-        setClickThrough(false, announce: false)
-        let interactiveOK = window.ignoresMouseEvents == false
-        setClickThrough(true, announce: false)
-        let passThroughOK = window.ignoresMouseEvents == true
-        selftestRecord("clickThrough.toggle", interactiveOK && passThroughOK, "off=\(interactiveOK) on=\(passThroughOK)")
+        // 二态极简合并：⌥T（以及侧边第 1 颗小点、兼容别名 ⌥⇧B）操作态 ↔ 摸鱼态
+        let savedInteractiveDisplay = displayMode
+        let savedInteractiveOpacity = opacity
+        let savedInteractiveClick = clickThrough
+        let savedInteractiveLogin = loginModeActive
+        let savedInteractiveNotice = showingNotice
+        showingNotice = false
+        loginModeActive = false
+        clickThrough = true
+        displayMode = 1
+        opacity = 0.30
+        applyGhost()
+        applyClickThrough()
+        applyAlpha()
+        updateMenuStates()
+        let stealthFocusBefore = effectiveSmartFocus()
+        toggleInteractiveMode()
+        let enterInteractiveOK = !clickThrough
+            && loginModeActive
+            && window.ignoresMouseEvents == false
+            && !effectiveSmartFocus()
+            && displayMode == 0
+            && opacity == 1.0
+            && edgeDockView?.interactiveActive == true
+        toggleInteractiveMode()
+        let exitInteractiveOK = clickThrough
+            && !loginModeActive
+            && window.ignoresMouseEvents == true
+            && effectiveSmartFocus()
+            && displayMode == 1
+            && abs(opacity - 0.30) < 0.0001
+            && edgeDockView?.interactiveActive == false
+        selftestRecord("interactiveMode.toggle", stealthFocusBefore && enterInteractiveOK && exitInteractiveOK, "stealthFocus=\(stealthFocusBefore) enter=\(enterInteractiveOK) exit=\(exitInteractiveOK)")
+        handleHotKey(HotKey.clickThrough.rawValue)
+        let hotkeyTEnterOK = !clickThrough && loginModeActive && window.ignoresMouseEvents == false && displayMode == 0 && opacity == 1.0 && !effectiveSmartFocus()
+        handleHotKey(HotKey.loginMode.rawValue)
+        let hotkeyAliasExitOK = clickThrough && !loginModeActive && window.ignoresMouseEvents == true && effectiveSmartFocus() && displayMode == 1 && abs(opacity - 0.30) < 0.0001
+        selftestRecord("interactiveMode.hotkeys", hotkeyTEnterOK && hotkeyAliasExitOK, "t=\(hotkeyTEnterOK) alias=\(hotkeyAliasExitOK)")
+        displayMode = 0
+        clickThrough = false
+        opacity = 1.0
+        loginModeActive = false
+        toggleInteractiveMode()
+        let fallbackEnterOK = !clickThrough && loginModeActive && displayMode == 0 && opacity == 1.0 && !effectiveSmartFocus()
+        toggleInteractiveMode()
+        let fallbackExitOK = clickThrough && !loginModeActive && displayMode == kDefaultDisplayMode && abs(opacity - kDefaultOpacity) < 0.0001 && effectiveSmartFocus()
+        selftestRecord("interactiveMode.fallback", fallbackEnterOK && fallbackExitOK, "enter=\(fallbackEnterOK) exit=\(fallbackExitOK)")
+        displayMode = savedInteractiveDisplay
+        opacity = savedInteractiveOpacity
+        clickThrough = savedInteractiveClick
+        loginModeActive = savedInteractiveLogin
+        showingNotice = savedInteractiveNotice
+        applyGhost()
+        applyClickThrough()
+        applyAlpha()
+        updateMenuStates()
 
-        // 静音开关（默认静音，防止摸鱼时突然出声）
+        // 静音开关（默认静音，防止摸鱼时突然出声）+ 侧边小点声音图标同步
         selftestRecord("mute.default", muted == kDefaultMuted, "muted=\(muted)")
         let savedMuted = muted
         setMuted(false, announce: false)
         let unmutedOK = muted == false
+        let unmuteIconOK = edgeDockView?.actionSymbols.count == 5 && edgeDockView?.actionSymbols[2] == "speaker.wave.2.fill"
         setMuted(true, announce: false)
         let mutedOK = muted == true
-        selftestRecord("mute.toggle", unmutedOK && mutedOK, "off=\(unmutedOK) on=\(mutedOK)")
+        let muteIconOK = edgeDockView?.actionSymbols.count == 5 && edgeDockView?.actionSymbols[2] == "speaker.slash.fill"
+        selftestRecord("mute.toggle", unmutedOK && mutedOK && unmuteIconOK && muteIconOK, "off=\(unmutedOK) on=\(mutedOK) icons=\(unmuteIconOK)/\(muteIconOK)")
         muted = savedMuted
         applyMuted()
+        let muteScripts = webView.configuration.userContentController.userScripts.filter { $0.source.contains("__stealthApplyMute") }
+        let muteScriptStartOK = muteScripts.contains { script in
+            script.injectionTime == .atDocumentStart
+                && !script.isForMainFrameOnly
+                && script.source.contains("typeof window.__stealthMuted === 'undefined'")
+                && script.source.contains("__stealthCollectMedia")
+                && script.source.contains("shadowRoot")
+                && script.source.contains("volumechange")
+                && script.source.contains("playing")
+                && script.source.contains("loadedmetadata")
+        }
+        selftestRecord("mute.scriptStart", muteScriptStartOK, "scripts=\(muteScripts.count)")
 
         // 防投屏 / 防录屏隐身
         let shareDefaultOK = window.sharingType == NSWindow.SharingType.none
-            && handles.allSatisfy { $0.panel.sharingType == NSWindow.SharingType.none }
+            && edgeDockPanel?.sharingType == NSWindow.SharingType.none
             && (hudPanel?.sharingType == NSWindow.SharingType.none)
         let savedHideFromScreenShare = hideFromScreenShare
         hideFromScreenShare = false
         applyScreenShareProtection()
         let shareReadOnlyOK = window.sharingType == NSWindow.SharingType.readOnly
-            && handles.allSatisfy { $0.panel.sharingType == NSWindow.SharingType.readOnly }
+            && edgeDockPanel?.sharingType == NSWindow.SharingType.readOnly
             && (hudPanel?.sharingType == NSWindow.SharingType.readOnly)
         hideFromScreenShare = savedHideFromScreenShare
         applyScreenShareProtection()
@@ -3763,10 +4501,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // 中英文双语切换：分别切到中文 / English 验证 isEnglishUI 与 L，再还原 languageMode
         let savedLanguageMode = languageMode
         languageMode = 1
-        let zhUI = !isEnglishUI() && L("线稿", "Sketch") == "线稿"
+        refreshEdgeDock()
+        let zhTooltip = edgeDockView?.actionTooltips.count == 5 ? (edgeDockView?.actionTooltips[2] ?? "") : ""
+        let zhUI = !isEnglishUI() && L("线稿", "Sketch") == "线稿" && zhTooltip.contains("静音")
         languageMode = 2
-        let enUI = isEnglishUI() && L("线稿", "Sketch") == "Sketch"
+        refreshEdgeDock()
+        let enTooltip = edgeDockView?.actionTooltips.count == 5 ? (edgeDockView?.actionTooltips[2] ?? "") : ""
+        let enUI = isEnglishUI() && L("线稿", "Sketch") == "Sketch" && enTooltip.lowercased().contains("mute")
         languageMode = savedLanguageMode
+        refreshEdgeDock()
         selftestRecord("i18n.switch", zhUI && enUI, "zh=\(zhUI) en=\(enUI)")
 
         // 智能聚焦：默认开关、切换与真实比例自适应（纯计算方法，不依赖窗口实际 resize）
@@ -3849,7 +4592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         opacity = savedSceneOpacity
         displayMode = savedSceneDisplay
         window.setFrame(savedSceneFrame, display: false)
-        positionHandle()
+        positionEdgeDock()
         applyGhost()
         applyClickThrough()
         applyAlpha()
@@ -3857,33 +4600,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         selftestSceneFrames = [:]
         selftestSceneOpacity = [:]
         selftestSceneDisplayMode = [:]
-
-        // 登录模式：一次切到原色+可点击+不透明，再切回原状态（显示模式为三档 Int）
-        let preDisplayMode = displayMode
-        let preClick = clickThrough
-        let preOpacity = opacity
-        toggleLoginMode()
-        let loginOnOK = displayMode == 0 && !clickThrough && opacity == 1.0 && loginModeActive
-        toggleLoginMode()
-        let loginOffOK = displayMode == preDisplayMode && clickThrough == preClick && opacity == preOpacity && !loginModeActive
-        selftestRecord("loginMode.toggle", loginOnOK && loginOffOK, "on=\(loginOnOK) off=\(loginOffOK)")
-        // 兜底：以登录态启动（tag 未标记）时，⌥⇧B 进出后必须回到默认摸鱼态，不能一直是原色不透明
-        displayMode = 0
-        clickThrough = false
-        opacity = 1.0
-        loginModeActive = false
-        toggleLoginMode()
-        let fallbackEnterOK = displayMode == 0 && !clickThrough && opacity == 1.0 && loginModeActive
-        toggleLoginMode()
-        let fallbackExitOK = displayMode == kDefaultDisplayMode && clickThrough && abs(opacity - kDefaultOpacity) < 0.0001 && !loginModeActive
-        selftestRecord("loginMode.fallback", fallbackEnterOK && fallbackExitOK, "enter=\(fallbackEnterOK) exit=\(fallbackExitOK)")
-        displayMode = preDisplayMode
-        clickThrough = preClick
-        opacity = preOpacity
-        applyGhost()
-        applyClickThrough()
-        applyAlpha()
-        updateMenuStates()
 
         // 透明度钳制与窗口 alpha 语义
         let savedOpacity = opacity
@@ -3946,6 +4662,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let frame = defaultFrame()
         window.setFrame(NSRect(x: -4000, y: -4000, width: frame.width, height: frame.height), display: false)
         window.orderFrontRegardless()
+        positionEdgeDock()
+        syncEdgeDockVisibility()
         showStartPage()
 
         let fallback = DispatchWorkItem { [weak self] in
@@ -3962,6 +4680,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         selftestSnapshotStarted = true
         selftestFallbackWork?.cancel()
         selftestRecord("webview.load", true, webView.url?.absoluteString ?? "")
+        let finalMuted = muted ? "true" : "false"
+        let audioTestJS = """
+        (function () {
+          try {
+            if (typeof window.__stealthApplyMute !== 'function') return JSON.stringify({ ok: false, reason: 'applyMute missing' });
+            if (typeof window.__stealthCollectMedia !== 'function') return JSON.stringify({ ok: false, reason: 'collect missing' });
+            var v = document.createElement('video');
+            v.volume = 0;
+            document.body.appendChild(v);
+            window.__stealthApplyMute(true);
+            var mutedOK = v.muted === true;
+            window.__stealthApplyMute(false);
+            var unmutedOK = v.muted === false && v.volume > 0;
+            v.muted = true;
+            v.dispatchEvent(new Event('volumechange'));
+            var relockOK = v.muted === false;
+            v.volume = 0.5;
+            v.dispatchEvent(new Event('volumechange'));
+            var userVolumeOK = Math.abs(v.volume - 0.5) < 0.001 && v.muted === false;
+            window.__stealthApplyMute(true);
+            v.muted = false;
+            v.dispatchEvent(new Event('volumechange'));
+            var stealthLockOK = v.muted === true;
+            if (v.parentNode) v.parentNode.removeChild(v);
+            window.__stealthApplyMute(\(finalMuted));
+            return JSON.stringify({
+              ok: mutedOK && unmutedOK && relockOK && userVolumeOK && stealthLockOK,
+              muted: mutedOK,
+              unmuted: unmutedOK,
+              relock: relockOK,
+              userVolume: userVolumeOK,
+              stealthLock: stealthLockOK
+            });
+          } catch (e) {
+            return JSON.stringify({ ok: false, reason: String(e) });
+          }
+        })()
+        """
+        webView.evaluateJavaScript(audioTestJS) { [weak self] result, error in
+            DispatchQueue.main.async {
+                var audioOK = false
+                var audioDetail = error?.localizedDescription ?? "nil"
+                if let json = result as? String, let data = json.data(using: .utf8),
+                   let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    audioOK = (dict["ok"] as? Bool) == true || ((dict["ok"] as? NSNumber)?.boolValue ?? false)
+                    audioDetail = "muted=\(dict["muted"] ?? "?") unmuted=\(dict["unmuted"] ?? "?") relock=\(dict["relock"] ?? "?") userVolume=\(dict["userVolume"] ?? "?") stealthLock=\(dict["stealthLock"] ?? "?") reason=\(dict["reason"] ?? "")"
+                }
+                self?.selftestRecord("mute.runtimeSync", audioOK, audioDetail)
+                self?.selftestStartGhostCheck()
+            }
+        }
+    }
+
+    func selftestStartGhostCheck() {
         // 在首页上强行打开一次线稿滤镜，验证网页内容层的魔术布链路真的生效。
         webView.evaluateJavaScript("window.__stealthGhost ? window.__stealthGhost(true, 0.07) : 'missing'") { [weak self] result, error in
             DispatchQueue.main.async {
@@ -4030,6 +4802,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             "snapshot": snapshotInfo,
             "hotkeys": hotKeyStatus.map { ["name": $0.name, "status": Int($0.status)] },
             "window": ["frame": NSStringFromRect(window.frame), "alpha": Double(window.alphaValue), "level": Int(window.level.rawValue)],
+            "edgeDock": ["side": edgeDockSide, "expanded": edgeDockExpanded, "frame": edgeDockPanel.map { NSStringFromRect($0.frame) } ?? "nil"],
             "timestamp": ISO8601DateFormatter().string(from: Date())
         ]
         if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {

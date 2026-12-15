@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Pure%20Swift-AppKit-F05138?logo=swift&logoColor=white" alt="Pure Swift / AppKit">
   <img src="https://img.shields.io/badge/Zero-Dependencies-2EA44F" alt="Zero Dependencies">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639" alt="MIT License"></a>
-  <a href="../../releases/latest"><img src="https://img.shields.io/badge/version-v0.3.0-4C6EF5" alt="v0.3.0"></a>
+  <a href="../../releases/tag/v0.4.0"><img src="https://img.shields.io/badge/version-v0.4.0-4C6EF5" alt="v0.4.0"></a>
 </p>
 
 <p align="center">
@@ -25,7 +25,8 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><strong>Download macOS App</strong></a> ·
+  <a href="../../releases/tag/v0.4.0"><strong>Download macOS App</strong></a> ·
+  <a href="#whats-new-in-v040">What's New</a> ·
   <a href="#why-lazyscout">Why LazyScout</a> ·
   <a href="#scene-modes">Scene Modes</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
@@ -40,23 +41,32 @@
   <em>Real capture: typing straight into spreadsheet cells through a live NBA broadcast rendered as real-time pencil sketch.</em>
 </p>
 
+## What's New in v0.4.0
+
+v0.4.0 is a usability release: it shrinks the whole interface down to one tiny edge dot and four keys, simplifies the interaction model to two states, and fixes the "sometimes sound, sometimes not" bug for good.
+
+- **Collapsible Edge Dot Dock** — Out of the box there is only **one faint dot** on the window edge. Drag it to move the window, switch it between the left and right edge from the menu bar, and it stays hidden from screen sharing just like the player. Click it to expand **5 buttons** (Operate / Disguise / Sound / Change Content / Hide); click the top dot to collapse it back. You can start using LazyScout in **10 seconds with zero shortcuts**.
+- **2-State Interactive / Stealth Toggle (`⌥T`)** — The old separate click-through and login modes are merged into two clear states. Press `⌥T` once to enter **Interactive**: clickable, Smart Focus paused, original color — click Douyin, log in, or search for a clip. Press `⌥T` again to return to **Stealth**: click-through, full disguise, Smart Focus restored. `⌥⇧B` is kept as a compatibility alias for `⌥T`.
+- **Rock-Solid Audio Sync** — Audio hooks are now injected at `document start` (`atDocumentStart`), traverse into Shadow DOM, keep a mute guard so nothing leaks while muted, and automatically lift pages that force `volume = 0` whenever sound is on. The "sometimes sound, sometimes not" bug is fixed at both ends.
+
 ## Why LazyScout
 
 A transparent video window is easy. A window that **disappears into your spreadsheet** while you keep typing is hard. LazyScout isn't a see-through player with a nicer skin — it's built around three ideas: **edge-to-alpha sketch rendering**, **lossless Smart Focus**, and **full playback control without ever leaving click-through**.
 
 |  | Ordinary Transparent PiP | LazyScout |
 |---|---|---|
-| **On-screen stealth** | A colored gray-fog rectangle that gives itself away at a glance | **Real-time edge detection + alpha cutout + 5px feathering** — solid backgrounds go fully transparent, leaving only pencil outlines |
+| **On-screen stealth** | A colored gray-fog rectangle that gives itself away at a glance | **Real-time 3×3 Laplacian edge detection + alpha cutout + 5px feathering** — solid backgrounds go fully transparent, leaving only pencil outlines |
 | **Page clutter** | Whole page: nav, sidebars, comments, and recommendations all fight for space | **`⌥F` Smart Focus** extracts the main video or article losslessly, then snaps to the true **16:9 / 9:16 / 21:9** aspect ratio |
-| **Binge control** | Press "next" → leave click-through → grab focus → click → turn click-through back on | In click-through: **`⌥Space`** pause / resume, **`⌥↑ / ↓`** next clip / seek 10s / turn page / scroll |
-| **Meeting safety** | Screen share leaks the feed to the whole call | Muted by default + **`sharingType = .none`** hides it from Zoom / Teams / Tencent Meeting + **`⌥⇧B`** login key with `⇧` so you can't fat-finger it |
+| **Binge control** | Press "next" → leave click-through → grab focus → click → turn click-through back on | In Stealth mode: **`⌥Space`** pause / resume, **`⌥↑ / ↓`** next clip / seek 10s / turn page / scroll. Press **`⌥T`** only when you actually need to click |
+| **First-day onboarding** | A wall of shortcuts to memorize | **One edge dot + 4 core keys** — zero shortcuts needed to start, and the full list stays folded away |
+| **Meeting safety** | Screen share leaks the feed to the whole call | Muted by default + **`sharingType = .none`** hides the player *and* the edge dot from Zoom / Teams / Tencent Meeting + **`⌥H`** hide-and-pause boss key |
 | **Footprint & permissions** | Electron: hundreds of MB; nags for Screen Recording or Accessibility access | **Pure native Swift, zero dependencies, zero system permissions**, native English & Chinese UI |
 
 ## Install in 30 Seconds
 
 ### Download (Recommended)
 
-1. Grab **`LazyScout-0.3.0.zip`** from [Latest Release](../../releases/latest).
+1. Grab **`LazyScout-0.4.0.zip`** from the [v0.4.0 Release](../../releases/tag/v0.4.0).
 2. Unzip and drag **`LazyScout.app`** into `/Applications`. (Chinese macOS shows it as **摸鱼播放器**; English macOS shows **LazyScout**.)
 3. Clear Gatekeeper once:
 
@@ -64,7 +74,7 @@ A transparent video window is easy. A window that **disappears into your spreads
    xattr -cr /Applications/LazyScout.app
    ```
 
-That's it — launch it, copy any link and press `⌥L`, and keep working. LazyScout is ad-hoc signed because we didn't pay Apple's $99/year developer fee, so Gatekeeper needs that one command; the full source is public if you'd rather build it yourself.
+That's it — launch it, drag the faint edge dot wherever you like, copy any link and press `⌥L`, and keep working. LazyScout is ad-hoc signed because we didn't pay Apple's $99/year developer fee, so Gatekeeper needs that one command; the full source is public if you'd rather build it yourself.
 
 ### Build from Source
 
@@ -85,39 +95,52 @@ Output: `build/LazyScout.app` (the script compiles, generates the icon, bundles 
 
 | Mode | Shortcut | What you get |
 |---|---|---|
-| **Short video** | `⌥1` | Vertical `380×644`, pencil sketch + 25% opacity. `⌥↑ / ↓` skips to the next / previous clip while clicking through. |
+| **Short video** | `⌥1` | Vertical `380×644`, pencil sketch + 25% opacity. In Stealth mode, `⌥↑ / ↓` skips to the next / previous clip while clicking through. |
 | **Landscape video** | `⌥2` | 16:9 `520×293`, grayscale stealth + 35% opacity. `⌥↑ / ↓` rewinds / fast-forwards 10s — web and local video alike. |
 | **Novel** | `⌥3` | Web articles or local `.txt` files. Auto-detects UTF-8 / GB18030 / GBK, remembers your reading progress, and `⌥G` swaps clean text for a terminal-log camouflage skin. `⌥↑ / ↓` turns pages; `⌥Space` toggles auto-scroll. |
 | **News** | `⌥4` | `460×520` reading window. Text stays crisp while images are desaturated and faded; optional silent refresh every 1 / 3 / 5 minutes. `⌥↑ / ↓` scrolls smoothly. |
 
 ## Shortcuts
 
-All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessibility permission needed, and they work even when LazyScout is behind another app.
+All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessibility permission needed, and they work even when LazyScout is behind another app. You rarely need more than these four:
+
+### The 4 Core Keys (30-Second Setup)
+
+| Shortcut | Action |
+|---|---|
+| `⌥ H` | **Boss key** — hide the window and pause playback / auto-scroll |
+| `⌥ T` | **Interactive ↔ Stealth** — click the page, log in, or search; press again to return to click-through stealth |
+| `⌥ G` | **Cycle disguise** — Sketch line art / Grayscale stealth / Original color (novel mode: clean text / terminal-log skin) |
+| `⌥ Space` · `⌥ ↑ / ↓` | **Pause · Next / Prev** — pause / resume, next clip, seek 10s, turn page, or scroll — all while clicking through |
+
+<details>
+<summary><b>Advanced Shortcuts</b></summary>
 
 | Shortcut | Action |
 |---|---|
 | `⌥ 1–4` | Switch scene: short video / landscape video / novel / news |
 | `⌥ L` | Load a link from the clipboard, or open a local video / `.txt` novel |
-| `⌥ F` | Smart Focus: extract the main video or article and snap to true aspect ratio (on by default; login mode restores the full page automatically) |
-| `⌥ T` | Toggle click-through (turn it off to click, scroll, and operate the page) |
-| `⌥ Space` | Pause / resume while clicking through (novel mode: toggle auto-scroll) |
-| `⌥ ↑ / ↓` | Next clip / ±10s / page-turn / scroll — depends on the active scene |
-| `⌥ - / =` | Lower / raise opacity (5%–100%) |
+| `⌥ F` | Smart Focus: extract the main video or article and snap to true aspect ratio (automatically suspended in Interactive mode and restored in Stealth) |
 | `⌥ M` | Mute / unmute (muted by default) |
-| `⌥ G` | Cycle display mode: Sketch / Grayscale / Original (novel mode: clean text / terminal-log skin) |
-| `⌥ ⇧ B` | Login mode: original color + clickable + opaque, press again to return (the extra `⇧` keeps you from fat-fingering `⌥H` mid-panic) |
-| `⌥ H` | Hide / show the window (auto-pauses playback and scrolling) |
+| `⌥ - / =` | Lower / raise opacity (5%–100%) |
+| `⌥ ⇧ B` | Compatibility alias for `⌥ T` — the old login shortcut still toggles Interactive / Stealth |
+
+</details>
+
+> The edge dock can be moved between the left and right edges from the menu bar (no extra hotkey). Scenes, Smart Focus, audio, auto-fit, and anti-capture stealth are all in the menu bar too.
 
 > Because these are global `⌥` combos, they shadow Option-key special characters in other apps (e.g. `⌥G` types `©`). Keep that in mind if one collides with your editor.
 
 <details>
 <summary><b>How It Works (the geeky bits)</b></summary>
 
-- **Three-stage SVG sketch filter**: the page (and each video frame, drawn to a 2D canvas outside `<body>`) runs through `feColorMatrix` luminance grayscale → a 3×3 Laplacian `feConvolveMatrix` (`-1 -1 -1 / -1 8 -1 / -1 -1 -1`) for edges → a second `feColorMatrix` that maps edge intensity into the alpha channel. Background pixels become fully transparent; only the line color remains. A 5px gradient mask feathers all four sides so no 1px canvas frame ever shows.
+- **Three-stage SVG sketch filter**: the page (and each video frame, drawn to a 2D canvas outside `<body>`) runs through `feColorMatrix` luminance grayscale → a 3×3 **Laplacian edge detection** `feConvolveMatrix` (`-1 -1 -1 / -1 8 -1 / -1 -1 -1`) → a second `feColorMatrix` that maps edge intensity into the alpha channel. Background pixels become fully transparent; only the line color remains. A 5px gradient mask feathers all four sides so no 1px canvas frame ever shows.
 - **No throttled video redraw**: the real `<video>` is set to `opacity: 0.002` — invisible to you, but still "visible" to WebKit so decoding never throttles — while the sketch canvas is redrawn every frame via `requestAnimationFrame` + `requestVideoFrameCallback`. Frames track the display refresh rate; no 600ms polling stutter, no slideshow.
 - **Local video at 30fps**: `AVPlayerItemVideoOutput` feeds frames into Core Image `CILineOverlay` (or `CIColorControls` for grayscale) through a Metal-backed `CIContext`, rendered onto the overlay layer at 30fps.
-- **Lossless Smart Focus (`⌥F`)**: site rules (Douyin, Bilibili, YouTube, Xiaohongshu, Weibo, …) plus a generic scoring fallback (area, visibility, playback state, centrality) pick the primary `<video>`. An ancestor-chain whitelist keeps the video's path to `body` intact while hiding only off-path siblings — nodes are never deleted or moved, so playback, danmaku, and login state survive. It reads `videoWidth × videoHeight` and snaps the window to the true 16:9 / 9:16 / 21:9 / 4:3 ratio. Articles use semantic selectors + text-density scoring. Login mode (`⌥⇧B`) suspends focus and restores the full page, then re-applies it on exit.
-- **Invisible to screen sharing**: borderless transparent `NSWindow` (`isOpaque = false`, `.floating`, `canJoinAllSpaces + fullScreenAuxiliary`) with `sharingType = .none` — excluded from system capture, screen recording, screenshots, and screen sharing (Zoom / Teams / Tencent Meeting). `ignoresMouseEvents` provides click-through; two tiny helper `NSPanel`s (`canBecomeKey = false`, never activates the app) host the top-corner drag handles so you can move the window in any state.
+- **Lossless Smart Focus (`⌥F`)**: site rules (Douyin, Bilibili, YouTube, Xiaohongshu, Weibo, …) plus a generic scoring fallback (area, visibility, playback state, centrality) pick the primary `<video>`. An ancestor-chain whitelist keeps the video's path to `body` intact while hiding only off-path siblings — nodes are never deleted or moved, so playback, danmaku, and login state survive. It reads `videoWidth × videoHeight` and snaps the window to the true 16:9 / 9:16 / 21:9 / 4:3 ratio. Articles use semantic selectors + text-density scoring. Interactive mode (`⌥T`) suspends focus and restores the full page, then re-applies it on exit.
+- **Collapsible Edge Dot Dock**: the default UI is one faint, draggable dot hosted in its own non-activating `NSPanel` (`canBecomeKey = false`) with `sharingType = .none`, so it hides from screen capture and screen sharing alongside the player. Clicking expands 5 buttons (Operate / Disguise / Sound / Change Content / Hide); clicking the top dot collapses back to a single dot. The dock's left/right edge is a menu bar setting, not another hotkey.
+- **2-state interaction**: the main borderless transparent `NSWindow` (`isOpaque = false`, `.floating`, `canJoinAllSpaces + fullScreenAuxiliary`) uses `sharingType = .none` to stay out of recording, screenshots, and screen sharing; `ignoresMouseEvents` provides Stealth click-through. `⌥T` is a single toggle between Stealth (click-through + disguise + Smart Focus) and Interactive (clickable + original color + full page, Smart Focus paused).
+- **Two-way audio sync**: audio state scripts are injected at `atDocumentStart` for every frame, walk into Shadow DOM to reach nested `video` / `audio` elements, and keep a central mute guard that re-applies muted state so nothing leaks while muted. In sound-on state, pages that force `volume = 0` are automatically lifted back to audible — fixing the "sometimes sound, sometimes not" issue in both directions. Local playback uses `AVPlayer.isMuted` on the same mute state.
 - **Zero-permission native core**: Carbon `RegisterEventHotKey` for global hotkeys (no Accessibility permission), `WKWebView` for web pages, a pure Swift `.txt` reader with UTF-8 / GB18030 / GBK detection, and per-scene `UserDefaults` persistence. Single `swiftc` build, zero third-party packages.
 
 </details>
@@ -126,11 +149,14 @@ All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessib
 <summary><b>Known Limitations &amp; FAQ</b></summary>
 
 - **macOS 14+ only.** Built and tested for macOS 14 Sonoma and later; macOS only. `./build_app.sh` builds for your current arch — add `--universal` for Apple Silicon + Intel.
-- **Does native WeChat work?** No — WeChat has no web version, so it can't be embedded. Web messengers **WhatsApp, Telegram, Discord, and Slack** all work: load them with `⌥L`, and turn off click-through with `⌥T` whenever you want to reply directly.
+- **Where are the controls?** Out of the box there is only one faint dot on the window edge. Drag it to move the window, click it to expand 5 buttons, and click the top dot to collapse. Switch the dock between the left and right edge in the menu bar, and find scenes, Smart Focus, audio, and anti-capture stealth there too.
+- **Where did `⌥⇧B` login mode go?** It was folded into the two-state `⌥T` toggle: Interactive mode is clickable, original color, and restores the full page; Stealth mode returns to click-through sketch. `⌥⇧B` still works as a compatibility alias for `⌥T`.
+- **Does native WeChat work?** No — WeChat has no web version, so it can't be embedded. Web messengers **WhatsApp, Telegram, Discord, and Slack** all work: load them with `⌥L`, and press `⌥T` to switch to Interactive whenever you want to reply directly.
 - **Menu bar icon disappeared?** When the menu bar runs out of room, macOS tucks the icon into the `<<` overflow area. Double-click LazyScout again to bring the hidden window back.
 - **"App is damaged" / blocked by Gatekeeper?** LazyScout is ad-hoc signed and not notarized (no $99/year Apple Developer fee). Run `xattr -cr /Applications/LazyScout.app` once, or choose **System Settings → Privacy & Security → Open Anyway**. The source is fully public; build it yourself anytime.
-- **Can I click inside the window?** Not while click-through is on — that's the point. Press `⌥T` to interact with the page or video; `⌥Space` and `⌥↑ / ↓` still work while clicking through.
-- **Does it really stay hidden on Zoom / Teams / Tencent Meeting?** From system-level capture, yes: `sharingType = .none` removes LazyScout windows from recording, screenshots, and screen sharing. It can't stop a phone camera pointed at your monitor.
+- **Can I click inside the window?** Stealth mode is click-through by design — that's the point. Press `⌥T` to switch to Interactive mode (clickable + original color + full page), then press `⌥T` again to return to Stealth. `⌥Space` and `⌥↑ / ↓` still work while clicking through.
+- **No sound?** Sound is muted by default — press `⌥M` or use the Sound button in the edge dock. On pages that try to force `volume = 0`, the audio sync layer automatically restores audible volume while sound is on, including inside Shadow DOM players.
+- **Does it really stay hidden on Zoom / Teams / Tencent Meeting?** From system-level capture, yes: `sharingType = .none` removes LazyScout windows (player and edge dot) from recording, screenshots, and screen sharing. It can't stop a phone camera pointed at your monitor.
 - **Some site looks broken in sketch mode?** Filtering relies on inline SVG filters and injected CSS; a few strict sites may degrade. Press `⌥G` to switch back to original color, or `⌥F` to toggle Smart Focus.
 - **Battery / performance?** Sketch and grayscale are computed live; cost scales with content and GPU. Web video redraws at display refresh rate, local video at 30fps. Switch to Original or hide the window (`⌥H`) when you don't need it.
 - **Format support.** Local video: mp4 / mov / m4v. Local novels: plain `.txt` only. News silent refresh: 1 / 3 / 5 minutes.
