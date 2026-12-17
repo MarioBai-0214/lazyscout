@@ -17,16 +17,16 @@
   <img src="https://img.shields.io/badge/Pure%20Swift-AppKit-F05138?logo=swift&logoColor=white" alt="Pure Swift / AppKit">
   <img src="https://img.shields.io/badge/Zero-Dependencies-2EA44F" alt="Zero Dependencies">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639" alt="MIT License"></a>
-  <a href="../../releases/tag/v0.5.0"><img src="https://img.shields.io/badge/version-v0.5.0-4C6EF5" alt="v0.5.0"></a>
+  <a href="../../releases/tag/v0.5.1"><img src="https://img.shields.io/badge/version-v0.5.1-4C6EF5" alt="v0.5.1"></a>
 </p>
 
 <p align="center">
-  <em>Turn any live sports game, video, or book into a <strong>borderless pencil-sketch, click-through overlay</strong> that melts right into Excel, VS Code, or docs — invisible to screen sharing, zero system permissions.</em>
+  <em>Turn any live sports game, video, or book into a <strong>borderless pencil-sketch, click-through overlay</strong> that melts right into Excel, VS Code, or docs — invisible to screen sharing, zero system permissions by default (optional card mimicry asks only when you choose it).</em>
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.5.0"><strong>Download macOS App</strong></a> ·
-  <a href="#whats-new-in-v050">What's New</a> ·
+  <a href="../../releases/tag/v0.5.1"><strong>Download macOS App</strong></a> ·
+  <a href="#whats-new-in-v051">What's New</a> ·
   <a href="#why-lazyscout">Why LazyScout</a> ·
   <a href="#scene-modes">Scene Modes</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
@@ -41,13 +41,16 @@
   <em>Real capture: typing straight into spreadsheet cells through a live NBA broadcast rendered as real-time pencil sketch.</em>
 </p>
 
-## What's New in v0.5.0
+## What's New in v0.5.1
 
-v0.5.0 adds zero-permission one-click mimicry and cross-frame iframe Smart Focus, while keeping the minimal edge-dot interface intact.
+v0.5.1 introduces **Background Card Spatial Mimicry (`⌥C`)**: instead of sampling a single pixel, LazyScout captures the entire window-sized "background card" directly behind the player once and turns it into a spatial camouflage field where line art adapts region by region. Daily use still requires **zero system permissions**.
 
-- **Zero-Permission One-Click Mimicry (`NSColorSampler` · `⌥C`)** — Click the eyedropper dot in the edge dock or press `⌥C` to summon the native macOS system magnifier eyedropper (**zero Screen Recording permission, zero background battery drain**). Click the app behind the window — Excel, VS Code, CAD, a terminal — and LazyScout extracts a soft RGB camouflage line color from perceived brightness and original hue. Live web streams, local video, and novel text all mimic the background in sync.
-- **Cross-Frame `<iframe>` Video Smart Focus** — Live pages such as Tencent Sports embed the `<video>` inside an `<iframe>`. Smart Focus now detects and focuses that video across frames, keeping Sketch and Grayscale modes aligned 1:1 with no double filtering or shifted canvas.
-- **v0.4.x Minimal Highlights Kept** — One collapsible edge dot with a second-column saved-marks dock (`★` + `+`), the two-state `⌥T` Interactive ↔ Stealth toggle (with `⌥⇧B` as a compatibility alias), and the two-way audio stability fix all remain in v0.5.0.
+- **Background Card Spatial Mimicry (`⌥C`)** — Click "Card Mimic" once and LazyScout grabs **1 frame** of the same-size background card directly behind the window through macOS **`ScreenCaptureKit`**, explicitly excluding the player's own windows. There is **zero continuous background screen recording** — capture happens only at that single instant. The first time, a small transparent, tongue-in-cheek explanation popup tells you exactly what is captured and why, with a **"Don't remind me again"** option.
+  - **Whole card → spatial mimicry field (`160×100` RGBA)**: the entire background card is distilled into a `160×100` RGBA field. One frame that spans a left-black / right-white split screen automatically shifts line shade per region, and in areas where background text or tables are dense, line-art opacity drops automatically so the sketch steps aside for your words.
+  - **GPU-native for web and local video**: web video applies the field with pure-GPU SVG `<feImage>` + `<feComposite operator="in">` (steady 60fps even on cross-origin live streams), while local video uses Core Image `CISourceInCompositing`.
+  - **Honest permission boundary**: **daily use still requires zero system permissions.** Only when you actively click "Card Mimic" does LazyScout request Screen Recording permission once. If you'd rather not grant it, choose **Single-Point Eyedropper Mimicry (`NSColorSampler`, zero permissions)** in the menu or the popup — one click on the background, no permission needed.
+- **Cross-Frame `<iframe>` Video Smart Focus** — Live pages such as Tencent Sports embed the `<video>` inside an `<iframe>`. Smart Focus detects and focuses that video across frames, keeping Sketch and Grayscale modes aligned 1:1 with no double filtering or shifted canvas.
+- **v0.5.0 & v0.4.x Minimal Highlights Kept** — Zero-permission single-point eyedropper mimicry (`NSColorSampler`), cross-frame `<iframe>` Smart Focus, one collapsible edge dot with a second-column saved-marks dock (`★` + `+`), the two-state `⌥T` Interactive ↔ Stealth toggle (with `⌥⇧B` as a compatibility alias), and the two-way audio stability fix all remain in v0.5.1.
 
 ## Why LazyScout
 
@@ -60,13 +63,13 @@ A transparent video window is easy. A window that **disappears into your spreads
 | **Binge control** | Press "next" → leave click-through → grab focus → click → turn click-through back on | In Stealth mode: **`⌥Space`** pause / resume, **`⌥↑ / ↓`** next clip / seek 10s / turn page / scroll. Press **`⌥T`** only when you actually need to click |
 | **First-day onboarding** | A wall of shortcuts to memorize | **One edge dot + 4 core keys** — zero shortcuts needed to start, and the full list stays folded away |
 | **Meeting safety** | Screen share leaks the feed to the whole call | Muted by default + **`sharingType = .none`** hides the player *and* the edge dot from Zoom / Teams / Tencent Meeting + **`⌥H`** hide-and-pause boss key |
-| **Footprint & permissions** | Electron: hundreds of MB; nags for Screen Recording or Accessibility access | **Pure native Swift, zero dependencies, zero system permissions**, native English & Chinese UI |
+| **Footprint & permissions** | Electron: hundreds of MB; nags for Screen Recording or Accessibility access | **Pure native Swift, zero dependencies, zero system permissions by default** — Screen Recording is requested once only if you actively pick Card Mimic, with a zero-permission `NSColorSampler` eyedropper fallback; native English & Chinese UI |
 
 ## Install in 30 Seconds
 
 ### Download (Recommended)
 
-1. Grab **`LazyScout-0.5.0.zip`** from the [v0.5.0 Release](../../releases/tag/v0.5.0).
+1. Grab **`LazyScout-0.5.1.zip`** from the [v0.5.1 Release](../../releases/tag/v0.5.1).
 2. Unzip and drag **`LazyScout.app`** into `/Applications`. (Chinese macOS shows it as **摸鱼播放器**; English macOS shows **LazyScout**.)
 3. Clear Gatekeeper once:
 
@@ -121,7 +124,7 @@ All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessib
 | `⌥ 1–4` | Switch scene: short video / landscape video / novel / news |
 | `⌥ L` | Load a link from the clipboard, or open a local video / `.txt` novel |
 | `⌥ F` | Smart Focus: extract the main video or article and snap to true aspect ratio (automatically suspended in Interactive mode and restored in Stealth) |
-| `⌥ C` | **Sample Background Camouflage (Mimic Eyedropper)** — sample the background behind the window with the native `NSColorSampler` magnifier eyedropper and apply a matching soft RGB camouflage color to line art / grayscale / novel text (zero permissions) |
+| `⌥ C` | **Background Card Spatial Mimicry** — click once to capture one frame of the same-size background card behind the window (`ScreenCaptureKit`, excluding the player itself) and turn it into a `160×100` RGBA spatial mimicry field; if you prefer not to grant Screen Recording, pick **Single-Point Eyedropper Mimicry (`NSColorSampler`, zero permissions)** in the menu or first-run popup |
 | `⌥ M` | Mute / unmute (muted by default) |
 | `⌥ - / =` | Lower / raise opacity (5%–100%) |
 | `⌥ ⇧ B` | Compatibility alias for `⌥ T` — the old login shortcut still toggles Interactive / Stealth |
@@ -139,8 +142,9 @@ All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessib
 - **No throttled video redraw**: the real `<video>` is set to `opacity: 0.002` — invisible to you, but still "visible" to WebKit so decoding never throttles — while the sketch canvas is redrawn every frame via `requestAnimationFrame` + `requestVideoFrameCallback`. Frames track the display refresh rate; no 600ms polling stutter, no slideshow.
 - **Local video at 30fps**: `AVPlayerItemVideoOutput` feeds frames into Core Image `CILineOverlay` (or `CIColorControls` for grayscale) through a Metal-backed `CIContext`, and `CIColorMatrix` tints the line output to the active line / camouflage color, rendered onto the overlay layer at 30fps.
 - **Lossless Smart Focus (`⌥F`)**: site rules (Douyin, Bilibili, YouTube, Xiaohongshu, Weibo, …) plus a generic scoring fallback (area, visibility, playback state, centrality) pick the primary `<video>`. Smart Focus also probes same-origin and cross-origin iframe frames (such as Tencent Sports' embedded player), so a `<video>` inside an `<iframe>` is detected and focused across frames. An ancestor-chain whitelist keeps the video's path to `body` intact while hiding only off-path siblings — nodes are never deleted or moved, so playback, danmaku, and login state survive. It reads `videoWidth × videoHeight` and snaps the window to the true 16:9 / 9:16 / 21:9 / 4:3 ratio. Articles use semantic selectors + text-density scoring. Interactive mode (`⌥T`) suspends focus and restores the full page, then re-applies it on exit.
-- **Collapsible Edge Dot Dock + Saved Marks**: the default UI is one faint, draggable dot hosted in its own non-activating `NSPanel` (`canBecomeKey = false`) with `sharingType = .none`, so it hides from screen capture and screen sharing alongside the player. Clicking expands the main column to 7 dots (including the mimic eyedropper and bottom `★`); the bottom `★` dot opens a second column of saved marks to the side, where `+` saves the current website / local video / novel together with its scene, clicking a mark dot switches instantly, and right-click deletes a mark. Clicking the top main dot collapses everything at once. The dock's left/right edge is a menu bar setting, not another hotkey.
-- **Zero-permission mimicry (`⌥C`)**: uses macOS `NSColorSampler` to show the system magnifier eyedropper with zero Screen Recording permission and no background polling or battery drain. The sampled color is converted into a soft RGB camouflage tone from perceived brightness and original hue, then applied across the SVG sketch filter, local `CIColorMatrix` tint, grayscale mode, and novel text so the overlay blends into Excel, VS Code, CAD, or a terminal.
+- **Collapsible Edge Dot Dock + Saved Marks**: the default UI is one faint, draggable dot hosted in its own non-activating `NSPanel` (`canBecomeKey = false`) with `sharingType = .none`, so it hides from screen capture and screen sharing alongside the player. Clicking expands the main column to 7 dots (including the Card Mimic dot and bottom `★`); the bottom `★` dot opens a second column of saved marks to the side, where `+` saves the current website / local video / novel together with its scene, clicking a mark dot switches instantly, and right-click deletes a mark. Clicking the top main dot collapses everything at once. The dock's left/right edge is a menu bar setting, not another hotkey.
+- **Background Card Spatial Mimicry (`⌥C`)**: when you actively trigger Card Mimic, macOS `ScreenCaptureKit` captures exactly **1 frame** of the same-size rectangle directly behind the player window (and explicitly excludes LazyScout's own windows), then stops — there is no background screen recording and no continuous polling. The frame is reduced to a `160×100` RGBA mimicry field: a frame that is black on the left and white on the right changes line shade in each region, and dense background text / table cells automatically lower line-art opacity so the sketch avoids covering them. Web video consumes the field through a pure-GPU SVG `<feImage>` + `<feComposite operator="in">` mask (60fps with no stutter on cross-origin live streams); local video blends frames in Core Image via `CISourceInCompositing`.
+- **Zero-permission single-point fallback (`NSColorSampler`)**: the first time Card Mimic is used, a humorous, transparent popup explains what will be captured and offers **"Don't remind me again"**. If you don't want to grant Screen Recording, choose **Single-Point Eyedropper Mimicry** in the menu or popup: macOS `NSColorSampler` shows the system magnifier eyedropper with zero permissions, and the sampled hue and perceived brightness become a soft RGB camouflage color applied across the SVG sketch filter, local `CIColorMatrix` tint, grayscale mode, and novel text.
 - **2-state interaction**: the main borderless transparent `NSWindow` (`isOpaque = false`, `.floating`, `canJoinAllSpaces + fullScreenAuxiliary`) uses `sharingType = .none` to stay out of recording, screenshots, and screen sharing; `ignoresMouseEvents` provides Stealth click-through. `⌥T` is a single toggle between Stealth (click-through + disguise + Smart Focus) and Interactive (clickable + original color + full page, Smart Focus paused).
 - **Two-way audio sync**: audio state scripts are injected at `atDocumentStart` for every frame, walk into Shadow DOM to reach nested `video` / `audio` elements, and keep a central mute guard that re-applies muted state so nothing leaks while muted. In sound-on state, pages that force `volume = 0` are automatically lifted back to audible — fixing the "sometimes sound, sometimes not" issue in both directions. Local playback uses `AVPlayer.isMuted` on the same mute state.
 - **Zero-permission native core**: Carbon `RegisterEventHotKey` for global hotkeys (no Accessibility permission), `WKWebView` for web pages, a pure Swift `.txt` reader with UTF-8 / GB18030 / GBK detection, and per-scene `UserDefaults` persistence. Single `swiftc` build, zero third-party packages.
@@ -151,8 +155,9 @@ All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessib
 <summary><b>Known Limitations &amp; FAQ</b></summary>
 
 - **macOS 14+ only.** Built and tested for macOS 14 Sonoma and later; macOS only. `./build_app.sh` builds for your current arch — add `--universal` for Apple Silicon + Intel.
-- **Where are the controls?** Out of the box there is only one faint dot on the window edge. Drag it to move the window, click it to expand a main column of 7 dots (including the mimic eyedropper), and click the bottom `★` dot to open the second column of saved marks (`+` saves the current website / local video / novel with its scene; click a mark dot to switch instantly, right-click to delete). Click the top main dot to collapse everything. Switch the dock between the left and right edge in the menu bar, and find scenes, Smart Focus, audio, anti-capture stealth, and **Clear Login State & Cache (Cookies)** there too.
-- **How do I blend into my background?** Click the eyedropper dot or press `⌥C`, then click the app behind the overlay. LazyScout calls the native macOS `NSColorSampler` magnifier eyedropper, so it requires zero Screen Recording permission and runs no background sampling; the sampled hue and perceived brightness become a soft RGB camouflage line color.
+- **Where are the controls?** Out of the box there is only one faint dot on the window edge. Drag it to move the window, click it to expand a main column of 7 dots (including Card Mimic), and click the bottom `★` dot to open the second column of saved marks (`+` saves the current website / local video / novel with its scene; click a mark dot to switch instantly, right-click to delete). Click the top main dot to collapse everything. Switch the dock between the left and right edge in the menu bar, and find scenes, Smart Focus, audio, anti-capture stealth, and **Clear Login State & Cache (Cookies)** there too.
+- **How do I blend into my background?** Press `⌥C` (or click Card Mimic in the edge dock / menu) to grab **one frame** of the same-size background card behind the window and turn it into a spatial mimicry field (`160×100` RGBA). The first time, a transparent popup explains the capture and offers **"Don't remind me again"**. Only this active action requests Screen Recording permission once; normal use stays at zero permissions and there is no background recording. If you'd rather not grant permission, choose **Single-Point Eyedropper Mimicry (`NSColorSampler`, zero permissions)** in the menu or popup.
+- **What about permissions and privacy?** By default LazyScout asks for **zero system permissions**: global hotkeys are Carbon `RegisterEventHotKey` (no Accessibility), pages run in `WKWebView`, and `sharingType = .none` keeps the player out of capture. Screen Recording is requested **only** when you actively click Card Mimic, captures exactly one frame behind the window, and is never used for continuous background recording; the zero-permission `NSColorSampler` fallback is always available.
 - **Where did `⌥⇧B` login mode go?** It was folded into the two-state `⌥T` toggle: Interactive mode is clickable, original color, and restores the full page; Stealth mode returns to click-through sketch. `⌥⇧B` still works as a compatibility alias for `⌥T`.
 - **Does native WeChat work?** No — WeChat has no web version, so it can't be embedded. Web messengers **WhatsApp, Telegram, Discord, and Slack** all work: load them with `⌥L`, and press `⌥T` to switch to Interactive whenever you want to reply directly.
 - **Menu bar icon disappeared?** When the menu bar runs out of room, macOS tucks the icon into the `<<` overflow area. Double-click LazyScout again to bring the hidden window back.

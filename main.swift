@@ -5,6 +5,7 @@ import CoreImage
 import Metal
 import Carbon.HIToolbox
 import UniformTypeIdentifiers
+import ScreenCaptureKit
 
 // MARK: - 常量
 
@@ -675,6 +676,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var edgeDockSideItem: NSMenuItem?
     var mimicMenuItem: NSMenuItem?
     var mimicLineModeItem: NSMenuItem?
+    var cardMimicMenuItem: NSMenuItem?
     var marksRootItem: NSMenuItem?
     var addMarkMenuItem: NSMenuItem?
     var marksMenuItems: [NSMenuItem] = []
@@ -714,6 +716,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var mimicLineB: Double = 0.22
     var mimicBgHex: String = ""
     var mimicHasSample: Bool = false
+    // v0.5.1 空间拟态场（160×100 PNG data URL + 解码后的 CGImage）
+    var mimicCardFieldB64: String = ""
+    var mimicFieldCGImage: CGImage?
+    var selftestCardFieldURL: String = ""
     var languageMode = 0 // 0 自动跟随系统 1 中文 2 English
     var languageItems: [NSMenuItem] = []
     var smartFocusItem: NSMenuItem?
@@ -787,6 +793,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             mimicLineB = 0.22
             mimicBgHex = ""
             mimicHasSample = false
+            mimicCardFieldB64 = ""
+            mimicFieldCGImage = nil
+            selftestCardFieldURL = ""
             languageMode = 0
             loginModeActive = false
             loginSavedDisplayMode = kDefaultDisplayMode
@@ -829,6 +838,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 "mimicLineB": 0.22,
                 "mimicBgHex": "",
                 "mimicHasSample": false,
+                "mimicCardFieldB64": "",
+                "suppressMimicCaptureNotice": false,
                 "languageMode": 0,
                 "loginModeActive": false,
                 "loginSavedGhost": migratedLoginSavedDisplayMode != 0,
@@ -853,6 +864,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             mimicLineB = defaults.double(forKey: "mimicLineB")
             mimicBgHex = defaults.string(forKey: "mimicBgHex") ?? ""
             mimicHasSample = defaults.bool(forKey: "mimicHasSample")
+            mimicCardFieldB64 = defaults.string(forKey: "mimicCardFieldB64") ?? ""
+            if !mimicCardFieldB64.isEmpty {
+                mimicFieldCGImage = decodeMimicFieldImage(from: mimicCardFieldB64)
+                if mimicFieldCGImage == nil {
+                    mimicCardFieldB64 = ""
+                }
+            }
             languageMode = max(0, min(2, defaults.integer(forKey: "languageMode")))
             loginModeActive = defaults.bool(forKey: "loginModeActive")
             loginSavedDisplayMode = max(0, min(2, defaults.integer(forKey: "loginSavedDisplayMode")))
@@ -1328,20 +1346,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
               '.stealth-ghost-video-canvas { -webkit-mask-image: linear-gradient(to right, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%), linear-gradient(to bottom, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%) !important; -webkit-mask-composite: source-in !important; mask-image: linear-gradient(to right, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%), linear-gradient(to bottom, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%) !important; mask-composite: intersect !important; }';
             (document.head || document.documentElement).appendChild(style);
           }
-          function ensureSvg(r, g, b) {
+          function ensureSvg(r, g, b, fieldUrl) {
             var cr = Number(r);
             if (!isFinite(cr)) cr = 0.07;
             var cg = (typeof g === 'number' && isFinite(g)) ? Number(g) : cr;
             var cb = (typeof b === 'number' && isFinite(b)) ? Number(b) : cr;
             if (!isFinite(cg)) cg = cr;
             if (!isFinite(cb)) cb = cr;
+            var field = (typeof fieldUrl === 'string') ? fieldUrl : '';
+            if (field && field.indexOf('data:image/') !== 0) field = '';
             var key = cr + ',' + cg + ',' + cb;
             var existing = document.getElementById(svgId);
             if (existing) {
-              if (window.__stealthGhostRgb === key) return;
+              if (window.__stealthGhostRgb === key && (window.__stealthGhostFieldKey || '') === field) return;
               existing.remove();
             }
             window.__stealthGhostRgb = key;
+            window.__stealthGhostFieldKey = field;
             var ns = 'http://www.w3.org/2000/svg';
             var svg = document.createElementNS(ns, 'svg');
             svg.setAttribute('id', svgId);
@@ -1352,18 +1373,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             var defs = document.createElementNS(ns, 'defs');
             var filter = document.createElementNS(ns, 'filter');
             filter.setAttribute('id', 'stealth-ghost-filter');
-            filter.setAttribute('x', '-5%');
-            filter.setAttribute('y', '-5%');
-            filter.setAttribute('width', '110%');
-            filter.setAttribute('height', '110%');
+            if (field) {
+              // 空间拟态场：滤镜区域必须精确 0%..100%，<feImage> 才能与画面 1:1 对齐
+              filter.setAttribute('x', '0%');
+              filter.setAttribute('y', '0%');
+              filter.setAttribute('width', '100%');
+              filter.setAttribute('height', '100%');
+            } else {
+              filter.setAttribute('x', '-5%');
+              filter.setAttribute('y', '-5%');
+              filter.setAttribute('width', '110%');
+              filter.setAttribute('height', '110%');
+            }
             filter.setAttribute('color-interpolation-filters', 'sRGB');
             var csR = cr.toFixed(3);
             var csG = cg.toFixed(3);
             var csB = cb.toFixed(3);
-            filter.innerHTML =
-              '<feColorMatrix type="matrix" values="0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0 0 0 1 0" result="gray"/>' +
-              '<feConvolveMatrix in="gray" order="3" kernelMatrix="-1 -1 -1 -1 8 -1 -1 -1 -1" divisor="1" bias="0" targetX="1" targetY="1" edgeMode="duplicate" preserveAlpha="true" result="edges"/>' +
-              '<feColorMatrix in="edges" type="matrix" values="0 0 0 0 ' + csR + '  0 0 0 0 ' + csG + '  0 0 0 0 ' + csB + '  2.4 2.4 2.4 0 0"/>';
+            if (field) {
+              var safeField = field.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+              filter.innerHTML =
+                '<feColorMatrix type="matrix" values="0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0 0 0 1 0" result="gray"/>' +
+                '<feConvolveMatrix in="gray" order="3" kernelMatrix="-1 -1 -1 -1 8 -1 -1 -1 -1" divisor="1" bias="0" targetX="1" targetY="1" edgeMode="duplicate" preserveAlpha="true" result="edges"/>' +
+                '<feColorMatrix in="edges" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  2.4 2.4 2.4 0 0" result="edgeMask"/>' +
+                '<feImage href="' + safeField + '" x="0%" y="0%" width="100%" height="100%" preserveAspectRatio="none" result="mimicField"/>' +
+                '<feComposite in="mimicField" in2="edgeMask" operator="in"/>';
+            } else {
+              filter.innerHTML =
+                '<feColorMatrix type="matrix" values="0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0 0 0 1 0" result="gray"/>' +
+                '<feConvolveMatrix in="gray" order="3" kernelMatrix="-1 -1 -1 -1 8 -1 -1 -1 -1" divisor="1" bias="0" targetX="1" targetY="1" edgeMode="duplicate" preserveAlpha="true" result="edges"/>' +
+                '<feColorMatrix in="edges" type="matrix" values="0 0 0 0 ' + csR + '  0 0 0 0 ' + csG + '  0 0 0 0 ' + csB + '  2.4 2.4 2.4 0 0"/>';
+            }
             defs.appendChild(filter);
             svg.appendChild(defs);
             document.documentElement.appendChild(svg);
@@ -1674,7 +1713,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
               if (ghostVideoOn) ghostScheduleDraw();
             });
           } catch (e) {}
-          window.__stealthGhost = function (modeArg, rgbOrR, sceneArg, gArg, bArg) {
+          window.__stealthGhost = function (modeArg, rgbOrR, sceneArg, gArg, bArg, fieldUrlArg) {
             try {
               var mode = (modeArg === true) ? 1 : (modeArg === false || modeArg === null || modeArg === undefined) ? 0 : Number(modeArg);
               if (!isFinite(mode)) mode = mode ? 1 : 0;
@@ -1695,6 +1734,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
               }
               var value = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
               ghostLineColor = value;
+              // 第 6 个参数（可选）：空间拟态场 data URL；旧 2/3/5 参调用为空串 → 单色模式
+              var fieldUrl = (typeof fieldUrlArg === 'string') ? fieldUrlArg : '';
+              if (fieldUrl && fieldUrl.indexOf('data:image/') !== 0) fieldUrl = '';
+              window.__stealthGhostFieldUrl = fieldUrl;
               // 向下兼容：只传 2 个参数时 scene 默认为 1（短视频）
               var scene = 1;
               if (typeof sceneArg === 'number' && isFinite(sceneArg)) {
@@ -1724,7 +1767,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 root.style.setProperty('--stealth-news-ink', newsInk);
               } catch (e) {}
               if (mode === 1) {
-                ensureSvg(cr, cg, cb);
+                ensureSvg(cr, cg, cb, fieldUrl);
                 root.classList.remove('stealth-dim');
                 root.classList.toggle('stealth-ghost', true);
                 ghostStartVideos();
@@ -2704,7 +2747,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             disguiseTip = L("换伪装：线稿 / 灰度 / 原色（⌥G）", "Change Disguise: Sketch / Gray / Color (⌥G)")
         }
         let muteTip = muted ? L("取消静音（⌥M）", "Unmute (⌥M)") : L("静音（⌥M）", "Mute (⌥M)")
-        let mimicTip = L("拟态吸管：点一次采集背景色（⌥C）", "Mimic Eyedropper: Sample Background (⌥C)")
+        let mimicTip = L("截取背后卡片拟态（⌥C）", "Capture Background Card (⌥C)")
         view.actionTooltips = [
             toggleTip,
             disguiseTip,
@@ -2763,7 +2806,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case 2: toggleGhost()
         case 3: toggleMute()
         case 4: showEdgeContentMenu()
-        case 5: sampleMimicBackground()
+        case 5: triggerCardMimicCapture()
         case 6: hideWindow()
         case 7: toggleMarkDockExpanded()
         default: break
@@ -3121,6 +3164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         defaults.set(mimicLineB, forKey: "mimicLineB")
         defaults.set(mimicBgHex, forKey: "mimicBgHex")
         defaults.set(mimicHasSample, forKey: "mimicHasSample")
+        defaults.set(mimicCardFieldB64, forKey: "mimicCardFieldB64")
         defaults.set(languageMode, forKey: "languageMode")
         defaults.set(edgeDockSide, forKey: "edgeDockSide")
         defaults.set(loginModeActive, forKey: "loginModeActive")
@@ -3942,6 +3986,268 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         )
     }
 
+    /// 纯 Swift 版拟态配色（与 computeMimicLineRGB 同规则，避免逐像素创建 NSColor，O(1) 无分配）
+    func mimicLineColorSRGB(r inR: Double, g inG: Double, b inB: Double) -> (r: Double, g: Double, b: Double, isDarkBg: Bool) {
+        let br = max(0.0, min(1.0, inR))
+        let bg = max(0.0, min(1.0, inG))
+        let bb = max(0.0, min(1.0, inB))
+        let lum = 0.2126 * br + 0.7152 * bg + 0.0722 * bb
+        let maxC = max(br, max(bg, bb))
+        let minC = min(br, min(bg, bb))
+        let delta = maxC - minC
+        let sat = maxC > 0.00001 ? delta / maxC : 0.0
+        var hue = 0.0
+        if delta > 0.00001 {
+            if maxC == br {
+                hue = (bg - bb) / delta
+                if hue < 0 { hue += 6.0 }
+            } else if maxC == bg {
+                hue = (bb - br) / delta + 2.0
+            } else {
+                hue = (br - bg) / delta + 4.0
+            }
+            hue /= 6.0
+            if hue < 0 { hue += 1.0 }
+            if hue >= 1 { hue -= 1.0 }
+        }
+        let outS: Double
+        let outB: Double
+        if lum >= 0.50 {
+            if sat < 0.08 {
+                outS = 0.04
+                outB = 0.16
+            } else {
+                outS = min(max(sat * 1.15, 0.18), 0.48)
+                outB = max(0.14, min(0.28, 0.26 - (lum - 0.5) * 0.16))
+            }
+        } else {
+            if sat < 0.08 {
+                outS = 0.05
+                outB = 0.76
+            } else {
+                outS = min(max(sat * 1.10, 0.16), 0.44)
+                outB = min(0.84, max(0.68, 0.72 + (0.5 - lum) * 0.20))
+            }
+        }
+        // HSV -> RGB
+        let c = outB * outS
+        let h6 = hue * 6.0
+        let hMod = h6.truncatingRemainder(dividingBy: 2.0)
+        let x = c * (1.0 - abs(hMod - 1.0))
+        var rr = 0.0, gg = 0.0, bv = 0.0
+        switch Int(h6) {
+        case 0: rr = c; gg = x; bv = 0
+        case 1: rr = x; gg = c; bv = 0
+        case 2: rr = 0; gg = c; bv = x
+        case 3: rr = 0; gg = x; bv = c
+        case 4: rr = x; gg = 0; bv = c
+        default: rr = c; gg = 0; bv = x
+        }
+        let m = outB - c
+        return (
+            r: max(0.0, min(1.0, rr + m)),
+            g: max(0.0, min(1.0, gg + m)),
+            b: max(0.0, min(1.0, bv + m)),
+            isDarkBg: lum < 0.50
+        )
+    }
+
+    func mimicHexString(_ r: Double, _ g: Double, _ b: Double) -> String {
+        func channel(_ value: Double) -> Int {
+            max(0, min(255, Int((value * 255.0).rounded())))
+        }
+        return String(format: "#%02X%02X%02X", channel(r), channel(g), channel(b))
+    }
+
+    /// v0.5.1 核心算法：160×100 空间拟态场 + 背景文字避让
+    /// - 局部平滑背景色 blurRGB（可分离盒式模糊半径 6）→ 每个位置专属拟态线色
+    /// - Sobel 梯度幅值 → 半径 2 平滑归一化 → avoidAlpha（空白 ~1.0，背景文字/密集网格 ~0.35）
+    /// - 输出预乘 RGBA PNG（data URL）+ CGImage + 平均线色 + 平均背景 HEX
+    func buildMimicField(from bgImage: CGImage) -> (pngDataURL: String, fieldCGImage: CGImage, meanLineRGB: (Double, Double, Double), summaryHex: String)? {
+        let W = 160
+        let H = 100
+        let count = W * H
+        guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+
+        // 1. 把背景帧缩绘进 160×100 32-bit RGBA 缓冲（翻转 CTM 使缓冲第 0 行 = 图像顶部）
+        var src = [UInt8](repeating: 0, count: count * 4)
+        var drew = false
+        src.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress,
+                  let ctx = CGContext(
+                    data: base,
+                    width: W,
+                    height: H,
+                    bitsPerComponent: 8,
+                    bytesPerRow: W * 4,
+                    space: sRGB,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return }
+            ctx.interpolationQuality = .medium
+            ctx.translateBy(x: 0, y: CGFloat(H))
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(bgImage, in: CGRect(x: 0, y: 0, width: CGFloat(W), height: CGFloat(H)))
+            drew = true
+        }
+        guard drew else { return nil }
+
+        // 2. 解预乘为 0...1 浮点，并计算灰度
+        var rD = [Double](repeating: 0, count: count)
+        var gD = [Double](repeating: 0, count: count)
+        var bD = [Double](repeating: 0, count: count)
+        var gray = [Double](repeating: 0, count: count)
+        for i in 0..<count {
+            let o = i * 4
+            let a = Double(src[o + 3]) / 255.0
+            var r = Double(src[o]) / 255.0
+            var g = Double(src[o + 1]) / 255.0
+            var b = Double(src[o + 2]) / 255.0
+            if a > 0.001 && a < 0.999 {
+                r = min(1.0, r / a)
+                g = min(1.0, g / a)
+                b = min(1.0, b / a)
+            } else if a <= 0.001 {
+                r = 1.0; g = 1.0; b = 1.0
+            }
+            rD[i] = r; gD[i] = g; bD[i] = b
+            gray[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+
+        // 3. 可分离盒式模糊（半径 6）：水平 → 垂直
+        let radius = 6
+        var tmpR = [Double](repeating: 0, count: count)
+        var tmpG = [Double](repeating: 0, count: count)
+        var tmpB = [Double](repeating: 0, count: count)
+        var blurR = [Double](repeating: 0, count: count)
+        var blurG = [Double](repeating: 0, count: count)
+        var blurB = [Double](repeating: 0, count: count)
+        for y in 0..<H {
+            let row = y * W
+            for x in 0..<W {
+                let x0 = max(0, x - radius)
+                let x1 = min(W - 1, x + radius)
+                var sR = 0.0, sG = 0.0, sB = 0.0
+                for xx in x0...x1 {
+                    let idx = row + xx
+                    sR += rD[idx]; sG += gD[idx]; sB += bD[idx]
+                }
+                let inv = 1.0 / Double(x1 - x0 + 1)
+                let o = row + x
+                tmpR[o] = sR * inv; tmpG[o] = sG * inv; tmpB[o] = sB * inv
+            }
+        }
+        for y in 0..<H {
+            let y0 = max(0, y - radius)
+            let y1 = min(H - 1, y + radius)
+            let inv = 1.0 / Double(y1 - y0 + 1)
+            for x in 0..<W {
+                var sR = 0.0, sG = 0.0, sB = 0.0
+                for yy in y0...y1 {
+                    let idx = yy * W + x
+                    sR += tmpR[idx]; sG += tmpG[idx]; sB += tmpB[idx]
+                }
+                let o = y * W + x
+                blurR[o] = sR * inv; blurG[o] = sG * inv; blurB[o] = sB * inv
+            }
+        }
+
+        // 4. 背景文字/边缘避让图：3×3 Sobel 梯度幅值 → 半径 2 均值平滑 → 归一化
+        var mag = [Double](repeating: 0, count: count)
+        for y in 0..<H {
+            let ym = max(0, y - 1)
+            let yp = min(H - 1, y + 1)
+            let row = y * W
+            for x in 0..<W {
+                let xm = max(0, x - 1)
+                let xp = min(W - 1, x + 1)
+                let tl = gray[ym * W + xm], tc = gray[ym * W + x], tr = gray[ym * W + xp]
+                let ml = gray[row + xm], mr = gray[row + xp]
+                let bl = gray[yp * W + xm], bc = gray[yp * W + x], br = gray[yp * W + xp]
+                let gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl)
+                let gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr)
+                mag[row + x] = abs(gx) + abs(gy)
+            }
+        }
+        var smooth = [Double](repeating: 0, count: count)
+        var maxSmooth = 0.0
+        for y in 0..<H {
+            let y0 = max(0, y - 2)
+            let y1 = min(H - 1, y + 2)
+            for x in 0..<W {
+                let x0 = max(0, x - 2)
+                let x1 = min(W - 1, x + 2)
+                var sum = 0.0
+                var n = 0
+                for yy in y0...y1 {
+                    let row = yy * W
+                    for xx in x0...x1 {
+                        sum += mag[row + xx]
+                        n += 1
+                    }
+                }
+                let v = n > 0 ? sum / Double(n) : 0.0
+                smooth[y * W + x] = v
+                if v > maxSmooth { maxSmooth = v }
+            }
+        }
+        let denom = max(0.12, maxSmooth)
+
+        // 5. 逐像素专属拟态线色 + 文字避让 Alpha（预乘写入输出缓冲）
+        var out = [UInt8](repeating: 0, count: count * 4)
+        var sumLineR = 0.0, sumLineG = 0.0, sumLineB = 0.0
+        var sumBgR = 0.0, sumBgG = 0.0, sumBgB = 0.0
+        for i in 0..<count {
+            let line = mimicLineColorSRGB(r: blurR[i], g: blurG[i], b: blurB[i])
+            let density = min(1.0, max(0.0, smooth[i] / denom))
+            let avoidAlpha = max(0.35, 1.0 - min(1.0, density * 1.35) * 0.65)
+            let o = i * 4
+            let aByte = UInt8(max(0, min(255, Int((avoidAlpha * 255.0).rounded()))))
+            out[o] = UInt8(max(0, min(255, Int((line.r * avoidAlpha * 255.0).rounded()))))
+            out[o + 1] = UInt8(max(0, min(255, Int((line.g * avoidAlpha * 255.0).rounded()))))
+            out[o + 2] = UInt8(max(0, min(255, Int((line.b * avoidAlpha * 255.0).rounded()))))
+            out[o + 3] = aByte
+            sumLineR += line.r; sumLineG += line.g; sumLineB += line.b
+            sumBgR += rD[i]; sumBgG += gD[i]; sumBgB += bD[i]
+        }
+        let invCount = 1.0 / Double(count)
+        let meanLineR = sumLineR * invCount
+        let meanLineG = sumLineG * invCount
+        let meanLineB = sumLineB * invCount
+        let summaryHex = mimicHexString(sumBgR * invCount, sumBgG * invCount, sumBgB * invCount)
+
+        guard let provider = CGDataProvider(data: Data(out) as CFData),
+              let fieldImage = CGImage(
+                width: W,
+                height: H,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: W * 4,
+                space: sRGB,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent
+              ) else { return nil }
+        guard let pngData = NSBitmapImageRep(cgImage: fieldImage).representation(using: .png, properties: [:]) else { return nil }
+        let dataURL = "data:image/png;base64," + pngData.base64EncodedString()
+        return (
+            pngDataURL: dataURL,
+            fieldCGImage: fieldImage,
+            meanLineRGB: (meanLineR, meanLineG, meanLineB),
+            summaryHex: summaryHex
+        )
+    }
+
+    /// 从持久化的 data URL 恢复空间拟态场 CGImage
+    func decodeMimicFieldImage(from dataURL: String) -> CGImage? {
+        guard let comma = dataURL.firstIndex(of: ",") else { return nil }
+        let b64 = String(dataURL[dataURL.index(after: comma)...])
+        guard let data = Data(base64Encoded: b64), !data.isEmpty else { return nil }
+        guard let rep = NSBitmapImageRep(data: data) else { return nil }
+        return rep.cgImage
+    }
+
     func ghostLineRGB() -> (r: Double, g: Double, b: Double) {
         if lineMode == 3 && mimicHasSample {
             return (mimicLineR, mimicLineG, mimicLineB)
@@ -3950,6 +4256,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if lineMode == 2 { return (0.95, 0.95, 0.95) }
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         return dark ? (0.95, 0.95, 0.95) : (0.05, 0.05, 0.05)
+    }
+
+    /// 当前空间拟态场 data URL：仅「线稿 + 拟态 + 已加载拟态场」时返回，否则空串（单色模式）
+    func ghostFieldURL() -> String {
+        guard lineMode == 3, mimicFieldCGImage != nil, !mimicCardFieldB64.isEmpty else { return "" }
+        return mimicCardFieldB64
     }
 
     func ghostLineColor() -> Double {
@@ -3973,13 +4285,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let gStr = String(format: "%.3f", rgb.g)
         let bStr = String(format: "%.3f", rgb.b)
         let scene = sceneMode.rawValue
+        let field = mode == 1 ? ghostFieldURL() : ""
         // 每个文档（含跨进程 iframe）各自套滤镜：主文档的 CSS filter 管不到跨进程 iframe 的内部，
         // 各帧的脚本会各自把自己的视频/画布单独处理，避免每帧重算整帧滤镜。
         // 本地视频播放时 webView 已隐藏并卸载为空页，不再向隐藏页面注入魔术布轮询。
         if !(webView?.isHidden ?? true) {
-            applyGhostJS(mode: mode, r: rStr, g: gStr, b: bStr, scene: scene)
+            applyGhostJS(mode: mode, r: rStr, g: gStr, b: bStr, scene: scene, field: field)
             for frame in ghostFrames where !frame.isMainFrame {
-                applyGhostJS(mode: mode, r: rStr, g: gStr, b: bStr, scene: scene, frame: frame)
+                applyGhostJS(mode: mode, r: rStr, g: gStr, b: bStr, scene: scene, field: field, frame: frame)
             }
             if case .novel = currentSource {
                 applyNovelStyle()
@@ -4004,9 +4317,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// 页面是 SPA / iframe 套壳时，documentEnd 钩子常常等不到（长加载页面不会触发 didFinish），
     /// 所以脚本提前到 documentStart，并在文档未就绪时短暂重试，直到 __stealthGhost 真正生效。
-    private func applyGhostJS(mode: Int, r: String, g: String, b: String, scene: Int, attempt: Int = 0, frame: WKFrameInfo? = nil) {
-        // 注意 __stealthGhost(modeArg, rgbOrR, sceneArg, gArg, bArg) 的参数顺序
-        let js = "(function(){ if (!window.__stealthGhost) return false; window.__stealthGhost(\(mode), \(r), \(scene), \(g), \(b)); return true; })()"
+    private func applyGhostJS(mode: Int, r: String, g: String, b: String, scene: Int, field: String = "", attempt: Int = 0, frame: WKFrameInfo? = nil) {
+        // 注意 __stealthGhost(modeArg, rgbOrR, sceneArg, gArg, bArg, fieldUrlArg) 的参数顺序
+        // field 为空串即单色模式；大字段用 jsonLiteral 安全转义，避免破坏 JS 字符串
+        let js = "(function(){ if (!window.__stealthGhost) return false; window.__stealthGhost(\(mode), \(r), \(scene), \(g), \(b), \(jsonLiteral(field))); return true; })()"
         let handle: (Bool) -> Void = { [weak self] applied in
             guard let self = self else { return }
             let sceneNeedsCss = scene == 3 || scene == 4
@@ -4017,7 +4331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     guard let self = self, self.displayMode == mode, self.sceneMode.rawValue == scene, !(self.webView?.isHidden ?? false) else { return }
                     let stillActive = self.ghostActive() || (sceneNeedsCss && self.sceneMode.rawValue == scene)
                     guard stillActive else { return }
-                    self.applyGhostJS(mode: mode, r: r, g: g, b: b, scene: scene, attempt: attempt + 1, frame: frame)
+                    self.applyGhostJS(mode: mode, r: r, g: g, b: b, scene: scene, field: field, attempt: attempt + 1, frame: frame)
                 }
             }
         }
@@ -4058,7 +4372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let gStr = String(format: "%.3f", rgb.g)
         let bStr = String(format: "%.3f", rgb.b)
         if webView?.isHidden != true {
-            applyGhostJS(mode: mode, r: rStr, g: gStr, b: bStr, scene: sceneMode.rawValue, frame: frame)
+            applyGhostJS(mode: mode, r: rStr, g: gStr, b: bStr, scene: sceneMode.rawValue, field: mode == 1 ? ghostFieldURL() : "", frame: frame)
             applySmartFocusJS(frame: frame, attempt: 0)
         }
         applyMuted()
@@ -4190,6 +4504,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     self.mimicBgHex = res.bgHex
                     self.mimicHasSample = true
                     self.lineMode = 3
+                    // 单点吸管 = 单色拟态：清空空间拟态场
+                    self.mimicCardFieldB64 = ""
+                    self.mimicFieldCGImage = nil
+                    if !self.selftest {
+                        self.defaults.removeObject(forKey: "mimicCardFieldB64")
+                    }
                     if self.loginModeActive {
                         self.exitInteractiveModeSilently()
                     }
@@ -4207,10 +4527,162 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    /// ⌥C / 侧边拟态小圆点 / 菜单入口：第一次弹出幽默双语提示（带「不再提醒」），
+    /// 确认后自动截取窗口背后同尺寸卡片并做空间逐区拟态。
+    func triggerCardMimicCapture() {
+        let suppressKey = "suppressMimicCaptureNotice"
+        let suppressed = defaults.bool(forKey: suppressKey)
+        if !suppressed && !selftest {
+            let alert = NSAlert()
+            alert.messageText = L("准备「偷瞄」一眼背后的桌布？", "Take a quick 1-frame peek behind the window?")
+            alert.informativeText = L(
+                "背景卡片拟态会拍下你窗口正后面的 1 帧画面（比如左黑右白的 IDE 和 Excel），算出哪里该用深线、哪里该用浅线，并在文字上方自动淡化避让。\n\n• 仅点击时拍 1 帧，拍完就放手——平时 0 后台录屏、0 联网上传\n• 苹果规定哪怕只拍 1 帧也要点一次系统「屏幕录制」授权，不是我要偷看你摸鱼\n• 不想给权限？点「只用单点吸管」照样 0 权限玩拟态",
+                "Card Mimicry captures one static frame directly behind LazyScout (like your split dark IDE and white Excel sheet) so lines adapt per region and gently fade over your real text.\n\n• One frame on click only — zero background recording, zero uploads\n• macOS requires Screen Recording permission even for a single snapshot (Apple's rule, not us spying)\n• Prefer zero permissions? Switch to the 1-Click Eyedropper instead."
+            )
+            alert.alertStyle = .informational
+            alert.showsSuppressionButton = true
+            alert.addButton(withTitle: L("拍背景拟态", "Capture Background Card"))
+            alert.addButton(withTitle: L("只用单点吸管（0 权限）", "Eyedropper Only (0 Permissions)"))
+            alert.addButton(withTitle: L("取消", "Cancel"))
+            alert.suppressionButton?.title = L("不再提醒", "Don't show again")
+            NSApp.activate(ignoringOtherApps: true)
+            let response = alert.runModal()
+            if alert.suppressionButton?.state == .on {
+                defaults.set(true, forKey: suppressKey)
+            }
+            switch response {
+            case .alertFirstButtonReturn:
+                captureBackgroundCardAndApplyMimic()
+            case .alertSecondButtonReturn:
+                sampleMimicBackground()
+            default:
+                return
+            }
+            return
+        }
+        captureBackgroundCardAndApplyMimic()
+    }
+
+    /// 自动截取窗口正背后同尺寸 1 帧画面（ScreenCaptureKit，macOS 14+），
+    /// 通过 excludingApplications 自动排除 LazyScout 自己，连窗口闪烁都省了。
+    func captureBackgroundCardAndApplyMimic() {
+        if !CGPreflightScreenCaptureAccess() {
+            _ = CGRequestScreenCaptureAccess()
+            flash(L(
+                "请在系统设置 → 隐私与安全性 → 屏幕录制 勾选 LazyScout 后再点一次",
+                "Enable Screen Recording for LazyScout in System Settings, then click again"
+            ))
+            return
+        }
+        guard let window = window else { return }
+        let targetFrame = window.frame
+
+        // 按交集面积最大匹配窗口所在 NSScreen
+        var matchedScreen: NSScreen?
+        var bestArea: CGFloat = 0
+        for screen in NSScreen.screens {
+            let inter = screen.frame.intersection(targetFrame)
+            let area = inter.isNull ? 0 : inter.width * inter.height
+            if area > bestArea {
+                bestArea = area
+                matchedScreen = screen
+            }
+        }
+        if matchedScreen == nil {
+            let center = NSPoint(x: targetFrame.midX, y: targetFrame.midY)
+            matchedScreen = NSScreen.screens.first(where: { NSMouseInRect(center, $0.frame, false) })
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+        }
+        guard let screen = matchedScreen else {
+            flash(L("未找到所在屏幕，请稍后重试", "No display found — please try again"))
+            return
+        }
+        let screenFrame = screen.frame
+        var displayID: CGDirectDisplayID = CGMainDisplayID()
+        if let screenNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID {
+            displayID = screenNumber
+        } else if let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+            displayID = CGDirectDisplayID(number.uint32Value)
+        }
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+
+        Task { [weak self] in
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self else { return }
+                        self.flash(self.L("未找到可截取的显示器，请改用单点吸管", "No capturable display found — try the eyedropper"))
+                    }
+                    return
+                }
+                let selfApps = content.applications.filter { $0.processID == selfPID }
+                let filter = SCContentFilter(display: scDisplay, excludingApplications: selfApps, exceptingWindows: [])
+
+                // AppKit 原点在左下，SCDisplay 原点在左上：精确换算相对该屏幕左上角的 sourceRect
+                let dispW = CGFloat(scDisplay.width)
+                let dispH = CGFloat(scDisplay.height)
+                let relX = max(0, min(dispW - 2, targetFrame.minX - screenFrame.minX))
+                let relY = max(0, min(dispH - 2, screenFrame.maxY - targetFrame.maxY))
+                let relW = max(2, min(dispW - relX, targetFrame.width))
+                let relH = max(2, min(dispH - relY, targetFrame.height))
+
+                let cfg = SCStreamConfiguration()
+                cfg.sourceRect = CGRect(x: relX, y: relY, width: relW, height: relH)
+                cfg.width = min(320, max(64, Int(relW.rounded())))
+                cfg.height = min(320, max(64, Int(relH.rounded())))
+                cfg.showsCursor = false
+                cfg.scalesToFit = true
+
+                let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+                DispatchQueue.main.async { [weak self] in
+                    self?.applyMimicCard(from: cgImage)
+                }
+            } catch {
+                log("card capture failed: \(error.localizedDescription)")
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    self.flash(self.L(
+                        "背景卡片截取失败：请检查录屏权限，或改用「单点吸管拟态」",
+                        "Card capture failed — check Screen Recording permission or use the Eyedropper"
+                    ))
+                }
+            }
+        }
+    }
+
+    /// 应用截取到的背后卡片：生成空间拟态场并切到线稿拟态
+    func applyMimicCard(from cgImage: CGImage) {
+        guard let built = buildMimicField(from: cgImage) else {
+            flash(L("背景卡片解析失败，请改用单点吸管", "Could not analyze the card — try the Eyedropper"))
+            return
+        }
+        mimicCardFieldB64 = built.pngDataURL
+        mimicFieldCGImage = built.fieldCGImage
+        mimicLineR = built.meanLineRGB.0
+        mimicLineG = built.meanLineRGB.1
+        mimicLineB = built.meanLineRGB.2
+        mimicBgHex = built.summaryHex
+        mimicHasSample = true
+        lineMode = 3
+        if loginModeActive {
+            exitInteractiveModeSilently()
+        }
+        displayMode = 1
+        applyGhost()
+        saveState()
+        rebuildStatusMenu()
+        updateStatusIcon()
+        updateMenuStates()
+        refreshEdgeDock()
+        flash(L("已按背后卡片拟态", "Card Camouflage Applied"))
+    }
+
     func refreshGhostTimer() {
         if ghostActive(), case .video = currentSource, player != nil {
             if ghostTimer == nil {
-                let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
                     self?.renderGhostFrame()
                 }
                 RunLoop.main.add(timer, forMode: .common)
@@ -4259,17 +4731,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             filter.setValue(0.1, forKey: "inputThreshold")
             filter.setValue(50.0, forKey: "inputContrast")
             guard let lineImage = filter.outputImage else { return }
-            let rgb = ghostLineRGB()
-            let recolor = CIFilter(name: "CIColorMatrix")
-            recolor?.setValue(lineImage, forKey: kCIInputImageKey)
-            recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputRVector")
-            recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputGVector")
-            recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputBVector")
-            recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
-            // 保持原始 Alpha（透明背景不变），仅把可见线条染成拟态/灰度三通道色
-            recolor?.setValue(CIVector(x: CGFloat(rgb.r), y: CGFloat(rgb.g), z: CGFloat(rgb.b), w: 0), forKey: "inputBiasVector")
-            let recolored = recolor?.outputImage ?? lineImage
-            outputImage = recolored.cropped(to: recolored.extent)
+            if displayMode == 1, lineMode == 3, let fieldCG = mimicFieldCGImage {
+                // 空间拟态：CILineOverlay 得到透明底边缘遮罩（Alpha 即边缘强度），
+                // 把 160×100 拟态场等比拉伸对齐到视频帧范围，再用 CISourceInCompositing 纯 GPU 合成。
+                let extent = lineImage.extent
+                let edgeImg = lineImage.cropped(to: extent)
+                let fieldImg = CIImage(cgImage: fieldCG)
+                let fw = max(1.0, fieldImg.extent.width)
+                let fh = max(1.0, fieldImg.extent.height)
+                // Core Image 为 Y 向上坐标系：CIImage(cgImage:) 与 CILineOverlay 同向，仅缩放+平移，不翻转 Y
+                let align = CGAffineTransform(scaleX: extent.width / fw, y: extent.height / fh)
+                    .concatenating(CGAffineTransform(translationX: extent.minX, y: extent.minY))
+                let scaledField = fieldImg.transformed(by: align)
+                guard let compose = CIFilter(name: "CISourceInCompositing") else { return }
+                compose.setValue(scaledField, forKey: kCIInputImageKey)
+                compose.setValue(edgeImg, forKey: kCIInputBackgroundImageKey)
+                guard let composed = compose.outputImage else { return }
+                outputImage = composed.cropped(to: extent)
+            } else {
+                let rgb = ghostLineRGB()
+                let recolor = CIFilter(name: "CIColorMatrix")
+                recolor?.setValue(lineImage, forKey: kCIInputImageKey)
+                recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputRVector")
+                recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputGVector")
+                recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputBVector")
+                recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+                // 保持原始 Alpha（透明背景不变），仅把可见线条染成拟态/灰度三通道色
+                recolor?.setValue(CIVector(x: CGFloat(rgb.r), y: CGFloat(rgb.g), z: CGFloat(rgb.b), w: 0), forKey: "inputBiasVector")
+                let recolored = recolor?.outputImage ?? lineImage
+                outputImage = recolored.cropped(to: recolored.extent)
+            }
         }
         if let cg = ghostContext.createCGImage(outputImage, from: outputImage.extent) {
             videoView?.ghostLayer.contents = cg
@@ -4303,6 +4794,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         clearCookiesItem = nil
         mimicMenuItem = nil
         mimicLineModeItem = nil
+        cardMimicMenuItem = nil
 
         let visibility = NSMenuItem(title: L("隐藏窗口　⌥H", "Hide Window　⌥H"), action: #selector(actionToggleVisibility), keyEquivalent: "")
         visibility.target = self
@@ -4399,19 +4891,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         let lineRoot = NSMenuItem(title: L("线稿颜色", "Sketch Line Color"), action: nil, keyEquivalent: "")
         let lineMenu = NSMenu(title: L("线稿颜色", "Sketch Line Color"))
-        for (idx, title) in [L("自动（跟随外观）", "Auto (Follow Appearance)"), L("深色线条", "Dark Lines"), L("浅色线条", "Light Lines")].enumerated() {
+        let cardCaptureEntry = NSMenuItem(title: L("截取背后卡片拟态（⌥C）", "Capture Background Card (⌥C)"), action: #selector(actionCaptureBackgroundCardMimic), keyEquivalent: "")
+        cardCaptureEntry.target = self
+        lineMenu.addItem(cardCaptureEntry)
+        cardMimicMenuItem = cardCaptureEntry
+        mimicMenuItem = cardCaptureEntry
+        let sampleMimicEntry = NSMenuItem(title: L("单点吸管拟态（0 权限）", "Eyedropper Mimic (0 Permissions)"), action: #selector(actionSampleMimicBackground), keyEquivalent: "")
+        sampleMimicEntry.target = self
+        lineMenu.addItem(sampleMimicEntry)
+        lineMenu.addItem(.separator())
+        for (idx, title) in [L("自动", "Auto"), L("深色线条", "Dark Lines"), L("浅色线条", "Light Lines")].enumerated() {
             let entry = NSMenuItem(title: title, action: #selector(actionSetLineMode(_:)), keyEquivalent: "")
             entry.target = self
             entry.tag = idx
             lineMenu.addItem(entry)
             lineModeItems.append(entry)
         }
-        let sampleMimicEntry = NSMenuItem(title: L("拟态吸管采集背景（⌥C）", "Sample Background Camouflage (⌥C)"), action: #selector(actionSampleMimicBackground), keyEquivalent: "")
-        sampleMimicEntry.target = self
-        lineMenu.addItem(sampleMimicEntry)
-        mimicMenuItem = sampleMimicEntry
         if mimicHasSample {
-            let mimicEntry = NSMenuItem(title: L("拟态配色（\(mimicBgHex)）", "Mimic Color (\(mimicBgHex))"), action: #selector(actionSetLineMode(_:)), keyEquivalent: "")
+            let mimicEntry = NSMenuItem(title: L("当前拟态配色（\(mimicBgHex)）", "Current Mimic Color (\(mimicBgHex))"), action: #selector(actionSetLineMode(_:)), keyEquivalent: "")
             mimicEntry.target = self
             mimicEntry.tag = 3
             lineMenu.addItem(mimicEntry)
@@ -4564,7 +5061,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         hideFromScreenShareItem?.state = hideFromScreenShare ? .on : .off
         hideFromScreenShareItem?.title = hideFromScreenShare ? L("防投屏/防录屏隐身（已开启）", "Hide from Screen Share/Recording (On)") : L("防投屏/防录屏隐身（已关闭）", "Hide from Screen Share/Recording (Off)")
         for item in lineModeItems { item.state = item.tag == lineMode ? .on : .off }
-        mimicLineModeItem?.title = L("拟态配色（\(mimicBgHex)）", "Mimic Color (\(mimicBgHex))")
+        mimicLineModeItem?.title = L("当前拟态配色（\(mimicBgHex)）", "Current Mimic Color (\(mimicBgHex))")
         smartFocusItem?.state = smartFocus ? .on : .off
         autoFitAspectItem?.state = autoFitAspect ? .on : .off
         for item in languageItems { item.state = item.tag == languageMode ? .on : .off }
@@ -4649,7 +5146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .scene3: setSceneMode(.novel)
         case .scene4: setSceneMode(.news)
         case .smartFocus: toggleSmartFocus()
-        case .mimicSample: sampleMimicBackground()
+        case .mimicSample: triggerCardMimicCapture()
         }
     }
 
@@ -4886,6 +5383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func actionClearCookiesCache() { clearCookiesAndCache() }
     @objc func actionSetLineMode(_ sender: NSMenuItem) { setLineMode(sender.tag) }
     @objc func actionSampleMimicBackground() { sampleMimicBackground() }
+    @objc func actionCaptureBackgroundCardMimic() { triggerCardMimicCapture() }
     @objc func actionToggleSmartFocus() { toggleSmartFocus() }
     @objc func actionToggleAutoFitAspect() { toggleAutoFitAspect() }
     @objc func actionOpacityUp() { stepOpacity(kOpacityStep) }
@@ -5575,6 +6073,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             && darkGreenLum > 0.60
         selftestRecord("mimic.extractDark", mimicDarkOK, "gray=\(extDarkGray.lineHex) lum=\(String(format: "%.3f", darkGrayLum)) green=\(extDarkGreen.lineHex) lum=\(String(format: "%.3f", darkGreenLum))")
 
+        // v0.5.1 空间拟态场：160×100 左白右黑 + 左侧密集黑细条纹 → 左深线 / 右亮线 / 条纹区 Alpha 淡化避让
+        var cardFieldOK = false
+        var cardFieldDetail = "build failed"
+        do {
+            let tw = 160
+            let th = 100
+            var testBuf = [UInt8](repeating: 255, count: tw * th * 4)
+            for y in 0..<th {
+                for x in 0..<tw {
+                    var cr = 255, cg = 255, cb = 255
+                    if x >= tw / 2 {
+                        cr = 0x14; cg = 0x14; cb = 0x14
+                    } else if x >= 46 && x <= 70 && y >= 30 && y <= 70 && (x % 4 < 2) {
+                        cr = 0; cg = 0; cb = 0
+                    }
+                    let idx = (y * tw + x) * 4
+                    testBuf[idx] = UInt8(cr)
+                    testBuf[idx + 1] = UInt8(cg)
+                    testBuf[idx + 2] = UInt8(cb)
+                    testBuf[idx + 3] = 255
+                }
+            }
+            let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            if let provider = CGDataProvider(data: Data(testBuf) as CFData),
+               let testImg = CGImage(
+                width: tw,
+                height: th,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: tw * 4,
+                space: srgb,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+               ),
+               let built = buildMimicField(from: testImg) {
+                selftestCardFieldURL = built.pngDataURL
+                let prefix = "data:image/png;base64,"
+                let urlOK = built.pngDataURL.hasPrefix(prefix)
+                let b64 = String(built.pngDataURL.dropFirst(prefix.count))
+                let pngBytes = Data(base64Encoded: b64)?.count ?? 0
+                let field = built.fieldCGImage
+                let fw = field.width
+                let fh = field.height
+                var fbuf = [UInt8](repeating: 0, count: fw * fh * 4)
+                var sampled = false
+                fbuf.withUnsafeMutableBytes { raw in
+                    guard let base = raw.baseAddress,
+                          let ctx = CGContext(
+                            data: base,
+                            width: fw,
+                            height: fh,
+                            bitsPerComponent: 8,
+                            bytesPerRow: fw * 4,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                          ) else { return }
+                    ctx.draw(field, in: CGRect(x: 0, y: 0, width: CGFloat(fw), height: CGFloat(fh)))
+                    sampled = true
+                }
+                if sampled {
+                    func pixel(_ x: Int, _ y: Int) -> (r: Double, g: Double, b: Double, a: Double) {
+                        let o = (y * fw + x) * 4
+                        return (
+                            Double(fbuf[o]) / 255.0,
+                            Double(fbuf[o + 1]) / 255.0,
+                            Double(fbuf[o + 2]) / 255.0,
+                            Double(fbuf[o + 3]) / 255.0
+                        )
+                    }
+                    func lineLum(_ p: (r: Double, g: Double, b: Double, a: Double)) -> Double {
+                        guard p.a > 0.001 else { return 0.0 }
+                        let ur = p.r / p.a
+                        let ug = p.g / p.a
+                        let ub = p.b / p.a
+                        return 0.2126 * ur + 0.7152 * ug + 0.0722 * ub
+                    }
+                    let leftBlank = pixel(15, 50)
+                    let rightBlank = pixel(140, 50)
+                    let stripePx = pixel(58, 50)
+                    let leftLum = lineLum(leftBlank)
+                    let rightLum = lineLum(rightBlank)
+                    cardFieldOK = urlOK
+                        && pngBytes > 100
+                        && leftLum < 0.35
+                        && rightLum > 0.60
+                        && stripePx.a < leftBlank.a
+                    cardFieldDetail = "url=\(urlOK) bytes=\(pngBytes) leftLum=\(String(format: "%.3f", leftLum)) rightLum=\(String(format: "%.3f", rightLum)) stripeA=\(String(format: "%.3f", stripePx.a)) blankA=\(String(format: "%.3f", leftBlank.a))"
+                } else {
+                    cardFieldDetail = "field sampling failed"
+                }
+            }
+        }
+        selftestRecord("mimic.cardFieldSplit", cardFieldOK, cardFieldDetail)
+
         // 中英文双语切换：分别切到中文 / English 验证 isEnglishUI 与 L，再还原 languageMode
         let savedLanguageMode = languageMode
         languageMode = 1
@@ -5846,8 +6441,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                             detail = "ret=\(dict["ret"] ?? "?") rgb=\(dict["rgb"] ?? "?") values=\(dict["values"] ?? "?") reason=\(dict["reason"] ?? "")"
                         }
                         self?.selftestRecord("mimic.svgApply", ok, detail)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-                            self?.takeSelftestSnapshot()
+                        let fieldLiteral = self?.jsonLiteral(self?.selftestCardFieldURL ?? "") ?? "\"\""
+                        let cardJS = """
+                        (function () {
+                          try {
+                            if (!window.__stealthGhost) return JSON.stringify({ ok: false, reason: 'missing' });
+                            var ret = window.__stealthGhost(1, 0.2, 1, 0.2, 0.2, \(fieldLiteral));
+                            var filter = document.getElementById('stealth-ghost-filter');
+                            var feImage = filter ? filter.querySelector('feImage') : null;
+                            var feComposite = filter ? filter.querySelector('feComposite') : null;
+                            var ok = (ret === true) && !!feImage && !!feComposite;
+                            window.__stealthGhost(1, 0.07, 1, 0.07, 0.07);
+                            return JSON.stringify({ ok: ok, ret: String(ret), feImage: !!feImage, feComposite: !!feComposite });
+                          } catch (e) {
+                            return JSON.stringify({ ok: false, reason: String(e) });
+                          }
+                        })()
+                        """
+                        self?.webView.evaluateJavaScript(cardJS) { [weak self] result3, error3 in
+                            DispatchQueue.main.async {
+                                var cardOK = false
+                                var cardDetail = error3?.localizedDescription ?? "\(result3 ?? "nil")"
+                                if let json = result3 as? String, let data = json.data(using: .utf8),
+                                   let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                                    cardOK = (dict["ok"] as? Bool) == true || ((dict["ok"] as? NSNumber)?.boolValue ?? false)
+                                    cardDetail = "ret=\(dict["ret"] ?? "?") feImage=\(dict["feImage"] ?? "?") feComposite=\(dict["feComposite"] ?? "?") reason=\(dict["reason"] ?? "")"
+                                }
+                                self?.selftestRecord("mimic.svgCardApply", cardOK, cardDetail)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                                    self?.takeSelftestSnapshot()
+                                }
+                            }
                         }
                     }
                 }

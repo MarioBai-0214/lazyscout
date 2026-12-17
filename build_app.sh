@@ -68,7 +68,7 @@ compile_binary() {
     -sdk-module-cache-path "/tmp/lazyscout-sdk-mc-${arch}" \
     main.swift \
     -o "$out" \
-    -framework Cocoa -framework WebKit -framework AVFoundation -framework Carbon -framework UniformTypeIdentifiers
+    -framework Cocoa -framework WebKit -framework AVFoundation -framework Carbon -framework UniformTypeIdentifiers -framework ScreenCaptureKit
 }
 
 BIN="$APP/Contents/MacOS/${APP_NAME}"
