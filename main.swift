@@ -673,6 +673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var statusMenu: NSMenu?
     var visibilityItem: NSMenuItem?
     var interactiveModeItem: NSMenuItem?
+    var loginModeItem: NSMenuItem?
     var edgeDockSideItem: NSMenuItem?
     var mimicMenuItem: NSMenuItem?
     var mimicLineModeItem: NSMenuItem?
@@ -2736,8 +2737,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let isNovel: Bool
         if case .novel = currentSource { isNovel = true } else { isNovel = false }
         let toggleTip = interactiveActive
-            ? L("回归摸鱼（⌥T）", "Back to Stealth (⌥T)")
-            : L("操作网页（⌥T）", "Interactive (⌥T)")
+            ? L("恢复穿透摸鱼（⌥T）", "Back to Click-through (⌥T)")
+            : L("摸鱼操作：保持伪装可点击（⌥T）", "Stealth Operate: Clickable (⌥T)")
         let disguiseTip: String
         if isNovel {
             disguiseTip = novelLogStyle
@@ -2802,7 +2803,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func handleEdgeDockAction(_ index: Int) {
         switch index {
-        case 1: toggleInteractiveMode()
+        case 1: toggleClickThrough()
         case 2: toggleGhost()
         case 3: toggleMute()
         case 4: showEdgeContentMenu()
@@ -3588,7 +3589,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         setOpacity(opacity + delta)
     }
 
-    func toggleClickThrough() { toggleInteractiveMode() }
+    /// ⌥T / 侧边第 1 颗小点：摸鱼态下操作（保持当前线稿/拟态/灰度与透明度不变，仅开关穿透并自动让 Smart Focus 让路）
+    func toggleClickThrough() {
+        if loginModeActive {
+            toggleLoginMode()
+            return
+        }
+        clickThrough.toggle()
+        applyClickThrough()
+        applySmartFocus()
+        if !clickThrough {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+        saveState()
+        updateStatusIcon()
+        updateMenuStates()
+        positionEdgeDock()
+        syncEdgeDockVisibility()
+        refreshEdgeDock()
+        flash(clickThrough
+            ? L("摸鱼态：穿透隐身", "Stealth: Click-through")
+            : L("摸鱼操作：保持伪装可点击", "Stealth Operate: Clickable"))
+    }
 
     func showWindow() {
         if !clickThrough {
@@ -3716,9 +3739,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: 智能聚焦（网页核心内容抓取 + 真实比例自适应）
 
-    /// 网页聚焦是否生效：用户开关 + 非登录模式 + 非通知/首页；本地 novel.html 不参与网页聚焦提取
+    /// 网页聚焦是否生效：用户开关 + 穿透态 + 非登录模式 + 非通知/首页；本地 novel.html 不参与网页聚焦提取
     func effectiveSmartFocus() -> Bool {
-        guard smartFocus, !loginModeActive, !showingNotice else { return false }
+        guard smartFocus, clickThrough, !loginModeActive, !showingNotice else { return false }
         if case .novel = currentSource { return false }
         return true
     }
@@ -4421,7 +4444,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         cycleDisplayMode()
     }
 
-    func toggleInteractiveMode() {
+    /// ⌥⇧B / 菜单「登录模式」：需要扫码看原色二维码时临时切到原色不透明+可点击，再按还原
+    func toggleLoginMode() {
         if !loginModeActive {
             // 如果当前已经是「原色 + 可点击 + 不透明」（例如手动改过，或从旧版本/默认值启动），
             // 这个状态不能当作“摸鱼原状态”存下来，否则退出登录模式时还是原样、看起来像没恢复。
@@ -4444,7 +4468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             positionEdgeDock()
             syncEdgeDockVisibility()
             refreshEdgeDock()
-            flash(L("操作态：可点击", "Interactive: Clickable"))
+            flash(L("登录模式：原色 + 可点击", "Login Mode: Full Color"))
         } else {
             loginModeActive = false
             displayMode = loginSavedDisplayMode
@@ -4459,12 +4483,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             positionEdgeDock()
             syncEdgeDockVisibility()
             refreshEdgeDock()
-            flash(L("摸鱼态：穿透隐身", "Stealth: Click-through"))
+            flash(L("已恢复摸鱼", "Back to Stealth"))
         }
     }
 
-    // 兼容旧快捷键/入口名称：统一走二态切换
-    func toggleLoginMode() { toggleInteractiveMode() }
+    func toggleInteractiveMode() { toggleClickThrough() }
 
     func setLineMode(_ mode: Int) {
         lineMode = max(0, min(3, mode))
@@ -4801,10 +4824,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(visibility)
         visibilityItem = visibility
 
-        let interactive = NSMenuItem(title: L("操作网页 / 回归摸鱼（⌥T）", "Interactive / Stealth (⌥T)"), action: #selector(actionToggleInteractiveMode), keyEquivalent: "")
+        let interactive = NSMenuItem(title: L("摸鱼操作：保持伪装可点击（⌥T）", "Stealth Operate: Clickable (⌥T)"), action: #selector(actionToggleInteractiveMode), keyEquivalent: "")
         interactive.target = self
         menu.addItem(interactive)
         interactiveModeItem = interactive
+
+        let loginEntry = NSMenuItem(title: L("登录模式：原色可点击（⌥⇧B）", "Login Mode: Full Color (⌥⇧B)"), action: #selector(actionToggleLoginMode), keyEquivalent: "")
+        loginEntry.target = self
+        menu.addItem(loginEntry)
+        loginModeItem = loginEntry
 
         let edgeSide = NSMenuItem(title: L("侧边小点：右侧 / 左侧", "Edge Dots: Right / Left"), action: #selector(actionToggleEdgeDockSide), keyEquivalent: "")
         edgeSide.target = self
@@ -5050,8 +5078,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func updateMenuStates() {
         visibilityItem?.title = (window?.isVisible ?? false) ? L("隐藏窗口　⌥H", "Hide Window　⌥H") : L("显示窗口　⌥H", "Show Window　⌥H")
-        interactiveModeItem?.state = interactiveActive ? .on : .off
-        interactiveModeItem?.title = L("操作网页 / 回归摸鱼（⌥T）", "Interactive / Stealth (⌥T)")
+        interactiveModeItem?.state = (!clickThrough && !loginModeActive) ? .on : .off
+        interactiveModeItem?.title = (!clickThrough && !loginModeActive)
+            ? L("恢复穿透摸鱼（⌥T）", "Back to Click-through (⌥T)")
+            : L("摸鱼操作：保持伪装可点击（⌥T）", "Stealth Operate: Clickable (⌥T)")
+        loginModeItem?.state = loginModeActive ? .on : .off
+        loginModeItem?.title = loginModeActive
+            ? L("退出登录模式（⌥⇧B）", "Exit Login Mode (⌥⇧B)")
+            : L("登录模式：原色可点击（⌥⇧B）", "Login Mode: Full Color (⌥⇧B)")
         edgeDockSideItem?.title = L("侧边小点：右侧 / 左侧", "Edge Dots: Right / Left")
         muteItem?.state = muted ? .on : .off
         muteItem?.title = muted ? L("静音（⌥M）", "Muted (⌥M)") : L("有声音（⌥M）", "Sound On (⌥M)")
@@ -5131,13 +5165,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let hotKey = HotKey(rawValue: id) else { return }
         switch hotKey {
         case .showHide: toggleVisibility()
-        case .clickThrough: toggleInteractiveMode()
+        case .clickThrough: toggleClickThrough()
         case .opacityDown: stepOpacity(-kOpacityStep)
         case .opacityUp: stepOpacity(kOpacityStep)
         case .clipboard: loadClipboard()
         case .mute: toggleMute()
         case .ghost: toggleGhost()
-        case .loginMode: toggleInteractiveMode()
+        case .loginMode: toggleLoginMode()
         case .playPause: togglePlayPause()
         case .nextItem: nextItem()
         case .prevItem: prevItem()
@@ -5351,7 +5385,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // MARK: 菜单动作
 
     @objc func actionToggleVisibility() { toggleVisibility() }
-    @objc func actionToggleInteractiveMode() { toggleInteractiveMode() }
+    @objc func actionToggleInteractiveMode() { toggleClickThrough() }
+    @objc func actionToggleLoginMode() { toggleLoginMode() }
     @objc func actionToggleEdgeDockSide() { toggleEdgeDockSide() }
     @objc func actionToggleMute() { toggleMute() }
     @objc func actionToggleGhost() { toggleGhost() }
@@ -5934,35 +5969,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         applyAlpha()
         updateMenuStates()
         let stealthFocusBefore = effectiveSmartFocus()
-        toggleInteractiveMode()
-        let enterInteractiveOK = !clickThrough
-            && loginModeActive
+        // ⌥T：摸鱼操作（保持线稿/拟态与透明度不变，仅关闭穿透并暂停 Smart Focus 让网页可点）
+        toggleClickThrough()
+        let enterStealthOpOK = !clickThrough
+            && !loginModeActive
             && window.ignoresMouseEvents == false
             && !effectiveSmartFocus()
-            && displayMode == 0
-            && opacity == 1.0
+            && displayMode == 1
+            && abs(opacity - 0.30) < 0.0001
             && edgeDockView?.interactiveActive == true
-        toggleInteractiveMode()
-        let exitInteractiveOK = clickThrough
+        toggleClickThrough()
+        let exitStealthOpOK = clickThrough
             && !loginModeActive
             && window.ignoresMouseEvents == true
             && effectiveSmartFocus()
             && displayMode == 1
             && abs(opacity - 0.30) < 0.0001
             && edgeDockView?.interactiveActive == false
-        selftestRecord("interactiveMode.toggle", stealthFocusBefore && enterInteractiveOK && exitInteractiveOK, "stealthFocus=\(stealthFocusBefore) enter=\(enterInteractiveOK) exit=\(exitInteractiveOK)")
+        selftestRecord("interactiveMode.toggle", stealthFocusBefore && enterStealthOpOK && exitStealthOpOK, "stealthFocus=\(stealthFocusBefore) enter=\(enterStealthOpOK) exit=\(exitStealthOpOK)")
+        // ⌥T 进摸鱼操作、⌥⇧B 进全彩登录模式、再按 ⌥T 一键安全退出回到摸鱼穿透
         handleHotKey(HotKey.clickThrough.rawValue)
-        let hotkeyTEnterOK = !clickThrough && loginModeActive && window.ignoresMouseEvents == false && displayMode == 0 && opacity == 1.0 && !effectiveSmartFocus()
+        let hotkeyTEnterOK = !clickThrough && !loginModeActive && window.ignoresMouseEvents == false && displayMode == 1 && abs(opacity - 0.30) < 0.0001 && !effectiveSmartFocus()
         handleHotKey(HotKey.loginMode.rawValue)
-        let hotkeyAliasExitOK = clickThrough && !loginModeActive && window.ignoresMouseEvents == true && effectiveSmartFocus() && displayMode == 1 && abs(opacity - 0.30) < 0.0001
-        selftestRecord("interactiveMode.hotkeys", hotkeyTEnterOK && hotkeyAliasExitOK, "t=\(hotkeyTEnterOK) alias=\(hotkeyAliasExitOK)")
+        let hotkeyLoginEnterOK = !clickThrough && loginModeActive && window.ignoresMouseEvents == false && displayMode == 0 && opacity == 1.0 && !effectiveSmartFocus()
+        handleHotKey(HotKey.clickThrough.rawValue)
+        let hotkeyExitOK = clickThrough && !loginModeActive && window.ignoresMouseEvents == true && effectiveSmartFocus() && displayMode == 1 && abs(opacity - 0.30) < 0.0001
+        selftestRecord("interactiveMode.hotkeys", hotkeyTEnterOK && hotkeyLoginEnterOK && hotkeyExitOK, "t=\(hotkeyTEnterOK) login=\(hotkeyLoginEnterOK) exit=\(hotkeyExitOK)")
         displayMode = 0
         clickThrough = false
         opacity = 1.0
         loginModeActive = false
-        toggleInteractiveMode()
+        toggleLoginMode()
         let fallbackEnterOK = !clickThrough && loginModeActive && displayMode == 0 && opacity == 1.0 && !effectiveSmartFocus()
-        toggleInteractiveMode()
+        toggleLoginMode()
         let fallbackExitOK = clickThrough && !loginModeActive && displayMode == kDefaultDisplayMode && abs(opacity - kDefaultOpacity) < 0.0001 && effectiveSmartFocus()
         selftestRecord("interactiveMode.fallback", fallbackEnterOK && fallbackExitOK, "enter=\(fallbackEnterOK) exit=\(fallbackExitOK)")
         displayMode = savedInteractiveDisplay
