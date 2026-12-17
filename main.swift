@@ -1694,6 +1694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
           var boundVideo = null;
           var boundMetaHandler = null;
           var boundResizeHandler = null;
+          var childFrameURL = '';
           var lastVideoRatio = -1;
           var lastArticleChars = -1;
           var articleTick = 0;
@@ -1701,9 +1702,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
           var CSS_TEXT =
             'html.stealth-focus-video, html.stealth-focus-video body { background: transparent !important; background-color: transparent !important; }' +
-            'html.stealth-focus-video body, html.stealth-focus-video [data-stealth-focus-keep] { visibility: hidden !important; }' +
+            'html.stealth-focus-video body, html.stealth-focus-video [data-stealth-focus-keep] { visibility: hidden !important; transform: none !important; filter: none !important; -webkit-filter: none !important; perspective: none !important; contain: none !important; will-change: auto !important; overflow: visible !important; }' +
             'html.stealth-focus-video body *:not([data-stealth-focus-keep]):not([data-stealth-focus-target]):not([data-stealth-focus-target] *) { visibility: hidden !important; pointer-events: none !important; }' +
-            'html.stealth-focus-video [data-stealth-focus-target="video"] { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; margin: 0 !important; padding: 0 !important; z-index: 2147483640 !important; object-fit: contain !important; background: transparent !important; visibility: visible !important; }' +
+            'html.stealth-focus-video [data-stealth-focus-target="video"] { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; margin: 0 !important; padding: 0 !important; border: 0 !important; outline: 0 !important; transform: none !important; z-index: 2147483640 !important; object-fit: contain !important; background: transparent !important; visibility: visible !important; }' +
             'html.stealth-focus-article, html.stealth-focus-article body { background: transparent !important; background-color: transparent !important; }' +
             'html.stealth-focus-article body *:not([data-stealth-focus-keep]):not([data-stealth-focus-target]):not([data-stealth-focus-target] *) { display: none !important; }' +
             'html.stealth-focus-article [data-stealth-focus-keep] { width: 100% !important; max-width: 100% !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important; float: none !important; position: static !important; height: auto !important; max-height: none !important; overflow: visible !important; }' +
@@ -1917,6 +1918,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return pickBestVideo(all);
           }
 
+          function urlMatchesFrame(iframeSrc, subURL) {
+            if (!iframeSrc || !subURL) return false;
+            try {
+              var a = new URL(iframeSrc, window.location.href);
+              var b = new URL(subURL, window.location.href);
+              if (a.href === b.href) return true;
+              if (a.origin === b.origin && a.pathname === b.pathname && a.pathname.length > 1) return true;
+            } catch (e) {}
+            return iframeSrc === subURL || iframeSrc.indexOf(subURL) !== -1 || subURL.indexOf(iframeSrc) !== -1;
+          }
+
+          function findVideoIframe() {
+            var iframes;
+            try { iframes = document.querySelectorAll('iframe'); } catch (e) { return null; }
+            var best = null;
+            var bestScore = -1;
+            for (var i = 0; i < iframes.length; i++) {
+              var f = iframes[i];
+              if (!f || !f.isConnected) continue;
+              var src = '';
+              try { src = f.src || f.getAttribute('src') || ''; } catch (e) {}
+              // 1) 同源 iframe（如腾讯体育 live-player.htm）：直接探测内部是否已有播放/就绪的视频
+              try {
+                var doc = f.contentDocument;
+                if (doc) {
+                  var inner = [];
+                  collectVideos(doc, inner, 0);
+                  var bestInner = pickBestVideo(inner);
+                  if (bestInner) {
+                    var sc = videoScore(bestInner) + 500000;
+                    if (sc > bestScore) { bestScore = sc; best = f; }
+                    continue;
+                  }
+                }
+              } catch (e) {}
+              // 2) 跨域 iframe：通过 Swift 从子帧上报的 URL 精准匹配
+              if (childFrameURL && src && urlMatchesFrame(src, childFrameURL)) {
+                var r = null;
+                try { r = f.getBoundingClientRect(); } catch (e) {}
+                var area = (r && r.width > 0 && r.height > 0) ? (r.width * r.height) : 1;
+                var sc2 = 300000 + area;
+                if (sc2 > bestScore) { bestScore = sc2; best = f; }
+              }
+            }
+            return best;
+          }
+
           function unbindVideoListeners() {
             if (boundVideo) {
               try {
@@ -2099,6 +2147,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if (!document.documentElement) return false;
             if (desiredScene === 1 || desiredScene === 2) {
               var v = findMainVideo();
+              var isIframeTarget = false;
+              if (!v) {
+                v = findVideoIframe();
+                isIframeTarget = !!v;
+              }
               if (!v) {
                 if (videoTarget) {
                   unbindVideoListeners();
@@ -2116,13 +2169,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 markTarget(v, 'video');
                 videoTarget = v;
                 articleTarget = null;
-                bindVideoEvents(v);
+                if (!isIframeTarget) bindVideoEvents(v);
               } else if (!v.hasAttribute('data-stealth-focus-target')) {
                 clearMarks();
                 clearRootClasses();
                 markTarget(v, 'video');
                 videoTarget = v;
-                bindVideoEvents(v);
+                if (!isIframeTarget) bindVideoEvents(v);
               }
               ensureStyle(document);
               var root = rootOf(v);
@@ -2132,7 +2185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 document.documentElement.classList.add('stealth-focus-video');
               } catch (e) {}
               try { if (typeof window.__stealthGhostSync === 'function') window.__stealthGhostSync(); } catch (e) {}
-              reportVideo(v);
+              if (!isIframeTarget) reportVideo(v);
               return true;
             }
             if (desiredScene === 3 || desiredScene === 4) {
@@ -2229,8 +2282,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
           };
           window.__stealthFocus.__installed = true;
+          window.__stealthFocusSubframe = function (url) {
+            try {
+              childFrameURL = String(url || '');
+              if (active && desiredOn) applyActive();
+              return true;
+            } catch (e) { return false; }
+          };
           window.__stealthFocusState = function () {
-            return { on: desiredOn, scene: desiredScene, active: active };
+            return { on: desiredOn, scene: desiredScene, active: active, childFrameURL: childFrameURL };
           };
           try {
             document.addEventListener('DOMContentLoaded', syncDesired);
@@ -3593,14 +3653,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    func handleSmartFocusMessage(_ body: Any) {
+    func handleSmartFocusMessage(_ body: Any, frame: WKFrameInfo? = nil) {
         if let text = body as? String, let data = text.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data, options: []) {
-            handleSmartFocusMessage(object)
+            handleSmartFocusMessage(object, frame: frame)
             return
         }
         guard let dict = body as? [String: Any] else { return }
         let kind = (dict["kind"] as? String) ?? ""
         if kind == "video" {
+            if let frame = frame, !frame.isMainFrame, let subURL = frame.request.url?.absoluteString, !subURL.isEmpty {
+                let notifyJS = "window.__stealthFocusSubframe && window.__stealthFocusSubframe(\(jsonLiteral(subURL)))"
+                DispatchQueue.main.async { [weak self] in
+                    self?.webView?.evaluateJavaScript(notifyJS, completionHandler: nil)
+                }
+            }
             var aspect: CGFloat?
             let width = (dict["width"] as? NSNumber)?.doubleValue ?? (dict["width"] as? Double)
             let height = (dict["height"] as? NSNumber)?.doubleValue ?? (dict["height"] as? Double)
@@ -3796,7 +3862,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         if message.name == "smartFocus" {
-            handleSmartFocusMessage(message.body)
+            handleSmartFocusMessage(message.body, frame: message.frameInfo)
             return
         }
         guard message.name == "ghostFrame" else { return }

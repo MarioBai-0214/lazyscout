@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Pure%20Swift-AppKit-F05138?logo=swift&logoColor=white" alt="Pure Swift / AppKit">
   <img src="https://img.shields.io/badge/Zero-Dependencies-2EA44F" alt="Zero Dependencies">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639" alt="MIT License"></a>
-  <a href="../../releases/tag/v0.4.2"><img src="https://img.shields.io/badge/version-v0.4.2-4C6EF5" alt="v0.4.2"></a>
+  <a href="../../releases/tag/v0.4.3"><img src="https://img.shields.io/badge/version-v0.4.3-4C6EF5" alt="v0.4.3"></a>
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.4.2"><strong>下载 macOS 应用</strong></a> ·
+  <a href="../../releases/tag/v0.4.3"><strong>下载 macOS 应用</strong></a> ·
   <a href="#v041-新变化">v0.4.1 新变化</a> ·
   <a href="#为什么是-lazyscout">为什么是 LazyScout</a> ·
   <a href="#场景模式">场景模式</a> ·
@@ -67,7 +67,7 @@ v0.4.1 继续精简边缘小圆点界面：新增第二列收藏圆点与状态�
 
 ### 下载（推荐）
 
-1. 到 [v0.4.2 Release](../../releases/tag/v0.4.2) 下载 **`LazyScout-0.4.2.zip`**。
+1. 到 [v0.4.3 Release](../../releases/tag/v0.4.3) 下载 **`LazyScout-0.4.3.zip`**。
 2. 解压后把 **`LazyScout.app`** 拖进 `/Applications`。（中文 macOS 自动本地化显示为「摸鱼播放器」，英文 macOS 显示 `LazyScout`。）
 3. 首次打开前执行一行，解除 Gatekeeper 隔离：
 

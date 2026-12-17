@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Pure%20Swift-AppKit-F05138?logo=swift&logoColor=white" alt="Pure Swift / AppKit">
   <img src="https://img.shields.io/badge/Zero-Dependencies-2EA44F" alt="Zero Dependencies">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639" alt="MIT License"></a>
-  <a href="../../releases/tag/v0.4.2"><img src="https://img.shields.io/badge/version-v0.4.2-4C6EF5" alt="v0.4.2"></a>
+  <a href="../../releases/tag/v0.4.3"><img src="https://img.shields.io/badge/version-v0.4.3-4C6EF5" alt="v0.4.3"></a>
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.4.2"><strong>Download macOS App</strong></a> ·
+  <a href="../../releases/tag/v0.4.3"><strong>Download macOS App</strong></a> ·
   <a href="#whats-new-in-v041">What's New</a> ·
   <a href="#why-lazyscout">Why LazyScout</a> ·
   <a href="#scene-modes">Scene Modes</a> ·
@@ -67,7 +67,7 @@ A transparent video window is easy. A window that **disappears into your spreads
 
 ### Download (Recommended)
 
-1. Grab **`LazyScout-0.4.2.zip`** from the [v0.4.2 Release](../../releases/tag/v0.4.2).
+1. Grab **`LazyScout-0.4.3.zip`** from the [v0.4.3 Release](../../releases/tag/v0.4.3).
 2. Unzip and drag **`LazyScout.app`** into `/Applications`. (Chinese macOS shows it as **摸鱼播放器**; English macOS shows **LazyScout**.)
 3. Clear Gatekeeper once:
 
