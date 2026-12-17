@@ -1252,6 +1252,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
               'html.stealth-ghost * { background-color: transparent !important; background-image: none !important; box-shadow: none !important; text-shadow: none !important; }' +
               'html.stealth-ghost *, html.stealth-ghost *::before, html.stealth-ghost *::after { animation: none !important; transition: none !important; }' +
               'html.stealth-ghost body { filter: url(#stealth-ghost-filter) !important; -webkit-filter: url(#stealth-ghost-filter) !important; will-change: filter; }' +
+              // 视频智能聚焦时：去掉 body 滤镜与 will-change，避免 CSS 规范把 body 变成 position:fixed 的包含块导致视频飞回页面顶部；同时隐藏 body 下一切非目标元素，只让线稿画布/目标视频铺满视口，与灰度隐身模式 100% 对齐
+              'html.stealth-ghost.stealth-focus-video body { filter: none !important; -webkit-filter: none !important; will-change: auto !important; visibility: hidden !important; }' +
+              'html.stealth-ghost.stealth-focus-video .stealth-ghost-video-canvas { visibility: visible !important; }' +
               'html.stealth-dim, html.stealth-dim body { background: transparent !important; background-color: transparent !important; }' +
               'html.stealth-dim { filter: grayscale(1) contrast(0.85) brightness(0.95) !important; -webkit-filter: grayscale(1) contrast(0.85) brightness(0.95) !important; }' +
               // 小说纯净模式：透明底、隐藏滚动条、隐藏广告/常见干扰块、去除底色阴影、柔和单色文字
@@ -1477,17 +1480,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                   v.__ghostCanvas = c;
                 }
                 if (c.__ghostVideo !== v) c.__ghostVideo = v;
-                if (item.w < 2 || item.h < 2 || item.x > window.innerWidth || item.y > window.innerHeight || item.x + item.w < 0 || item.y + item.h < 0) {
+                var focusVideoOn = document.documentElement.classList.contains('stealth-focus-video');
+                var isFocusedVideo = focusVideoOn && v.getAttribute && v.getAttribute('data-stealth-focus-target') === 'video';
+                // 视频聚焦激活时，只绘制被 Smart Focus 选中的主视频，隐藏页面其他广告/预览小视频画布，与灰度模式完全一致
+                if (focusVideoOn && !isFocusedVideo) {
+                  c.style.display = 'none';
+                  ghostRestoreVideo(v);
+                  continue;
+                }
+                var drawX = item.x, drawY = item.y, drawW = item.w, drawH = item.h;
+                if (isFocusedVideo) {
+                  var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+                  var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+                  if (vw >= 2 && vh >= 2) {
+                    if (v.videoWidth > 0 && v.videoHeight > 0) {
+                      var vr = v.videoWidth / v.videoHeight;
+                      var wr = vw / vh;
+                      if (wr > vr) {
+                        drawH = vh; drawW = vh * vr; drawX = (vw - drawW) / 2; drawY = 0;
+                      } else {
+                        drawW = vw; drawH = vw / vr; drawX = 0; drawY = (vh - drawH) / 2;
+                      }
+                    } else {
+                      drawX = 0; drawY = 0; drawW = vw; drawH = vh;
+                    }
+                  }
+                }
+                if (drawW < 2 || drawH < 2 || drawX > window.innerWidth || drawY > window.innerHeight || drawX + drawW < 0 || drawY + drawH < 0) {
                   c.style.display = 'none';
                   continue;
                 }
-                c.style.left = item.x + 'px';
-                c.style.top = item.y + 'px';
-                c.style.width = item.w + 'px';
-                c.style.height = item.h + 'px';
+                c.style.left = drawX + 'px';
+                c.style.top = drawY + 'px';
+                c.style.width = drawW + 'px';
+                c.style.height = drawH + 'px';
                 var dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-                var cw = Math.max(2, Math.min(1024, Math.round(item.w * dpr)));
-                var ch = Math.max(2, Math.round(cw * (item.h / item.w)));
+                var cw = Math.max(2, Math.min(1024, Math.round(drawW * dpr)));
+                var ch = Math.max(2, Math.round(cw * (drawH / drawW)));
                 if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
                 if (!ghostRender(c, v)) {
                   // WebGL 不可用或帧还没好：藏起画布，恢复原视频（仍会被 body 滤镜处理，只是慢一点）。
@@ -1576,6 +1605,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             } catch (e) {}
             ghostShadowVideos = [];
           }
+          window.__stealthGhostSync = function () {
+            if (!ghostVideoOn) return;
+            try {
+              ghostRefreshCache();
+              ghostDrawVideos();
+            } catch (e) {}
+          };
+          try {
+            window.addEventListener('resize', function () {
+              if (ghostVideoOn) ghostScheduleDraw();
+            });
+          } catch (e) {}
           window.__stealthGhost = function (modeArg, rgb, sceneArg) {
             try {
               var mode = (modeArg === true) ? 1 : (modeArg === false || modeArg === null || modeArg === undefined) ? 0 : Number(modeArg);
@@ -1660,6 +1701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
           var CSS_TEXT =
             'html.stealth-focus-video, html.stealth-focus-video body { background: transparent !important; background-color: transparent !important; }' +
+            'html.stealth-focus-video body, html.stealth-focus-video [data-stealth-focus-keep] { visibility: hidden !important; }' +
             'html.stealth-focus-video body *:not([data-stealth-focus-keep]):not([data-stealth-focus-target]):not([data-stealth-focus-target] *) { visibility: hidden !important; pointer-events: none !important; }' +
             'html.stealth-focus-video [data-stealth-focus-target="video"] { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; margin: 0 !important; padding: 0 !important; z-index: 2147483640 !important; object-fit: contain !important; background: transparent !important; visibility: visible !important; }' +
             'html.stealth-focus-article, html.stealth-focus-article body { background: transparent !important; background-color: transparent !important; }' +
@@ -2089,6 +2131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 document.documentElement.classList.remove('stealth-focus-article');
                 document.documentElement.classList.add('stealth-focus-video');
               } catch (e) {}
+              try { if (typeof window.__stealthGhostSync === 'function') window.__stealthGhostSync(); } catch (e) {}
               reportVideo(v);
               return true;
             }
