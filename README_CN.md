@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Pure%20Swift-AppKit-F05138?logo=swift&logoColor=white" alt="Pure Swift / AppKit">
   <img src="https://img.shields.io/badge/Zero-Dependencies-2EA44F" alt="Zero Dependencies">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639" alt="MIT License"></a>
-  <a href="../../releases/tag/v0.4.3"><img src="https://img.shields.io/badge/version-v0.4.3-4C6EF5" alt="v0.4.3"></a>
+  <a href="../../releases/tag/v0.5.0"><img src="https://img.shields.io/badge/version-v0.5.0-4C6EF5" alt="v0.5.0"></a>
 </p>
 
 <p align="center">
@@ -25,8 +25,8 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.4.3"><strong>下载 macOS 应用</strong></a> ·
-  <a href="#v041-新变化">v0.4.1 新变化</a> ·
+  <a href="../../releases/tag/v0.5.0"><strong>下载 macOS 应用</strong></a> ·
+  <a href="#v050-新变化">v0.5.0 新变化</a> ·
   <a href="#为什么是-lazyscout">为什么是 LazyScout</a> ·
   <a href="#场景模式">场景模式</a> ·
   <a href="#快捷键">快捷键</a> ·
@@ -41,14 +41,13 @@
   <em>真实录屏：NBA 直播实时转成无框线铅笔素描浮在表格上，鼠标直接穿透打字。</em>
 </p>
 
-## v0.4.1 新变化
+## v0.5.0 新变化
 
-v0.4.1 继续精简边缘小圆点界面：新增第二列收藏圆点与状态栏「清除登录态与缓存（Cookies）」，把整套体验收成极小入口。
+v0.5.0 带来零权限一键拟态与跨帧 iframe 智能聚焦，同时保留极简的边缘小圆点界面。
 
-- **侧边可收起微圆点栏 + 第二列收藏圆点（Collapsible Edge Dot Dock + Saved Marks）**：默认只留 1 颗极淡小圆点，可拖动移窗，可在状态栏菜单切换左侧 / 右侧，同样防投屏隐身。单击展开主列共 **6 颗小圆点**，最底部 **`★`** 小点可向侧面展开**第二列收藏圆点**：顶部 **`+`** 一键收藏当前网站 / 本地视频 / 小说并记住场景，点击圆点秒切，右键删除，点最顶部主点一次性全收起——**零快捷键也能 10 秒上手**。
-- **清除登录态与缓存（Cookies）**：状态栏菜单新增「清除登录态与缓存（Cookies）」，一键清除网页登录态与缓存数据。
-- **`⌥T` 二态极简切换（2-State Interactive / Stealth）**：合并原先繁琐的穿透与登录模式。按一下进入「操作态」（可点击 + 暂停聚焦 + 原色），点抖音、登录或搜片；再按一下回归「摸鱼态」（鼠标穿透 + 伪装 + 智能聚焦）。`⌥⇧B` 保留为 `⌥T` 的兼容别名。
-- **双向音频稳态修复（Rock-Solid Audio Sync）**：`atDocumentStart` 注入 + Shadow DOM 穿透 + 静音防漏音 + 有声态自动解除网页 `volume = 0`，把“有时候有声音有时候没有”彻底修好。
+- **零权限一键拟态（Zero-Permission One-Click Mimicry · `NSColorSampler` 拟态吸管 · `⌥C`）**：点击侧边吸管小点或按 `⌥C`，唤起 macOS 原生系统放大镜吸管（**0 录屏权限、0 后台耗电**）；点一下背后的 Excel / VS Code / CAD / 终端背景，自动按感知亮度与原色相提取同色系柔和 RGB 伪装线色，网页直播、本地视频与小说文字同步拟态融进背景。
+- **跨帧 `<iframe>` 视频智能聚焦（Cross-Frame `<iframe>` Video Smart Focus）**：支持腾讯体育等把 `<video>` 嵌在 `<iframe>` 里的直播页面自动跨帧聚焦，线稿模式与灰度模式 1:1 严丝合缝，不重复套滤镜、不错位。
+- **保留 v0.4.x 极简亮点**：1 颗可收起边缘小圆点 + 第二列收藏小点（`★` + `+`）、`⌥T` 二态合并（保留 `⌥⇧B` 兼容别名）与双向音频稳态修复全部保留。
 
 ## 为什么是 LazyScout
 
@@ -67,7 +66,7 @@ v0.4.1 继续精简边缘小圆点界面：新增第二列收藏圆点与状态�
 
 ### 下载（推荐）
 
-1. 到 [v0.4.3 Release](../../releases/tag/v0.4.3) 下载 **`LazyScout-0.4.3.zip`**。
+1. 到 [v0.5.0 Release](../../releases/tag/v0.5.0) 下载 **`LazyScout-0.5.0.zip`**。
 2. 解压后把 **`LazyScout.app`** 拖进 `/Applications`。（中文 macOS 自动本地化显示为「摸鱼播放器」，英文 macOS 显示 `LazyScout`。）
 3. 首次打开前执行一行，解除 Gatekeeper 隔离：
 
@@ -122,6 +121,7 @@ cd lazyscout
 | `⌥ 1–4` | 切场景：短视频 / 横屏视频 / 小说 / 新闻 |
 | `⌥ L` | 读取剪贴板链接，或打开本地视频 / `.txt` 小说 |
 | `⌥ F` | 智能聚焦：提取主视频 / 正文并自动贴合真实比例（操作态自动暂停，回到摸鱼态恢复） |
+| `⌥ C` | **拟态吸管采集背景色（Sample Background Camouflage）**——调用系统原生 `NSColorSampler` 放大镜吸管采样窗口背后的背景色，自动把线稿 / 灰度 / 小说文字染成同色系柔和伪装色（零权限） |
 | `⌥ M` | 静音 / 开声音（默认静音） |
 | `⌥ - / =` | 调透明度（5%–100%） |
 | `⌥ ⇧ B` | `⌥ T` 的兼容别名——老登录键仍然可以一键切换操作态 / 摸鱼态 |
@@ -135,11 +135,12 @@ cd lazyscout
 <details>
 <summary><b>How It Works · 技术原理</b></summary>
 
-- **三级 SVG 滤镜**：页面内容（以及单独画到 `<body>` 外 2D canvas 上的视频帧）依次经过 `feColorMatrix` 亮度灰度 → 3×3 **拉普拉斯边缘检测（Laplacian edge detection）** `feConvolveMatrix`（`-1 -1 -1 / -1 8 -1 / -1 -1 -1`）提边缘 → 第二个 `feColorMatrix` 把边缘强度映射进 Alpha 通道。背景直接变全透明，只留下线条颜色；四周再套 5px 渐变羽化遮罩，消掉卷积在画布边缘产生的 1px 细框线。
+- **三级 SVG 滤镜**：页面内容（以及单独画到 `<body>` 外 2D canvas 上的视频帧）依次经过 `feColorMatrix` 亮度灰度 → 3×3 **拉普拉斯边缘检测（Laplacian edge detection）** `feConvolveMatrix`（`-1 -1 -1 / -1 8 -1 / -1 -1 -1`）提边缘 → 第二个 `feColorMatrix` 把边缘强度映射进 Alpha 通道。背景直接变全透明，只留下线条颜色；四周再套 5px 渐变羽化遮罩，消掉卷积在画布边缘产生的 1px 细框线。不使用 Sobel 算子，边缘提取就是这套 3×3 拉普拉斯卷积。
 - **不锁帧的视频重绘**：真正的 `<video>` 设为 `opacity: 0.002`——肉眼不可见，但 WebKit 仍认为它「可见」，不会节流解码；素描画布通过 `requestAnimationFrame` + `requestVideoFrameCallback` 跟随播放逐帧重绘，不靠 600ms 轮询，也不卡成 PPT。
-- **本地视频 30fps**：`AVPlayerItemVideoOutput` 逐帧取画面，交给 Metal 加速的 `CIContext` 跑 Core Image `CILineOverlay`（灰度则用 `CIColorControls`），30fps 绘制到覆盖层。
-- **无损 Smart Focus（`⌥F`）**：先按站点规则（抖音、B 站、YouTube、小红书、微博等）定位主播放器，再用通用评分（面积、可见性、播放状态、中心度）兜底选出主 `<video>`；采用**祖先链白名单 + 兄弟隐藏**，不删除、不搬动节点，所以播放、弹幕和登录态都完好。随后读取 `videoWidth × videoHeight`，把窗口自动贴合到精确的 16:9 / 9:16 / 21:9 / 4:3。小说 / 新闻页面用语义选择器 + 文本密度打分提取正文，隐藏顶栏、侧栏与广告。进入操作态（`⌥T`）时自动撤掉聚焦还原完整网页，回到摸鱼态后自动恢复。
-- **侧边可收起微圆点栏 + 第二列收藏圆点**：默认界面只有 1 颗可拖动的极淡小圆点，放在独立、不抢焦点也不激活 App 的 `NSPanel` 中（`canBecomeKey = false`），同样设置 `sharingType = .none`，和主播放器一起防录屏、防投屏。单击展开主列共 6 颗小圆点；最底部 `★` 小点向侧面展开第二列收藏圆点，顶部 `+` 收藏当前网站 / 本地视频 / 小说并记住场景，点击圆点秒切，右键删除；点最顶部主点一次性全收起。左 / 右侧在状态栏菜单切换。
+- **本地视频 30fps**：`AVPlayerItemVideoOutput` 逐帧取画面，交给 Metal 加速的 `CIContext` 跑 Core Image `CILineOverlay`（灰度则用 `CIColorControls`），再由 `CIColorMatrix` 按当前线色 / 拟态伪装色着色，30fps 绘制到覆盖层。
+- **无损 Smart Focus（`⌥F`）**：先按站点规则（抖音、B 站、YouTube、小红书、微博等）定位主播放器，再用通用评分（面积、可见性、播放状态、中心度）兜底选出主 `<video>`；同时探测同源与跨域 iframe 帧（如腾讯体育内嵌的 live-player 页面），把嵌在 `<iframe>` 里的 `<video>` 也跨帧聚焦，线稿与灰度模式保持 1:1 对齐。采用**祖先链白名单 + 兄弟隐藏**，不删除、不搬动节点，所以播放、弹幕和登录态都完好。随后读取 `videoWidth × videoHeight`，把窗口自动贴合到精确的 16:9 / 9:16 / 21:9 / 4:3。小说 / 新闻页面用语义选择器 + 文本密度打分提取正文，隐藏顶栏、侧栏与广告。进入操作态（`⌥T`）时自动撤掉聚焦还原完整网页，回到摸鱼态后自动恢复。
+- **侧边可收起微圆点栏 + 第二列收藏圆点**：默认界面只有 1 颗可拖动的极淡小圆点，放在独立、不抢焦点也不激活 App 的 `NSPanel` 中（`canBecomeKey = false`），同样设置 `sharingType = .none`，和主播放器一起防录屏、防投屏。单击展开主列共 7 颗小圆点（含拟态吸管与最底部 `★`）；最底部 `★` 小点向侧面展开第二列收藏圆点，顶部 `+` 收藏当前网站 / 本地视频 / 小说并记住场景，点击圆点秒切，右键删除；点最顶部主点一次性全收起。左 / 右侧在状态栏菜单切换。
+- **零权限一键拟态（`⌥C`）**：通过 macOS 原生 `NSColorSampler` 唤起系统放大镜吸管，**0 录屏权限、0 后台轮询耗电**。采样结果按感知亮度与原色相转成同色系柔和 RGB 伪装色，同步应用到 SVG 线稿滤镜、本地视频 `CIColorMatrix` 着色、灰度模式与小说文字，让浮窗自然融进 Excel / VS Code / CAD / 终端背景。
 - **二态交互**：无边框透明 `NSWindow`（`isOpaque = false`、`.floating`、`canJoinAllSpaces + fullScreenAuxiliary`）跨桌面并盖住全屏 App；`sharingType = .none` 让主窗口从系统级录屏、截图和屏幕共享（Zoom / Teams / 腾讯会议）中隐身。`ignoresMouseEvents` 提供摸鱼态鼠标穿透；`⌥T` 在「摸鱼态」（穿透 + 伪装 + 智能聚焦）与「操作态」（可点击 + 原色 + 完整页面，暂停聚焦）之间一键切换。
 - **双向音频稳态**：音频状态脚本以 `atDocumentStart` 注入主文档与所有 iframe，穿透 Shadow DOM 找到嵌套的 `video` / `audio` 节点，并用统一静音守卫持续保持静音状态、防止漏音；有声态下若网页强行把 `volume = 0`，会自动解除并恢复可听音量，双向修复“有时候有声音有时候没有”。本地播放使用 `AVPlayer.isMuted` 共享同一份静音状态。
 - **零权限原生内核**：Carbon `RegisterEventHotKey` 注册全局热键（无需辅助功能权限），`WKWebView` 渲染网页，纯 Swift 本地 `.txt` 阅读器自动识别 UTF-8 / GB18030 / GBK，`UserDefaults` 持久化各场景状态。`swiftc` 直接编译，零第三方依赖。
@@ -150,7 +151,8 @@ cd lazyscout
 <summary><b>Known Limitations &amp; FAQ · 已知限制与常见问题</b></summary>
 
 - **仅支持 macOS 14+。** 只提供 macOS 版；`./build_app.sh` 默认构建当前架构，需要 Apple Silicon + Intel 通用二进制请加 `--universal`。
-- **控制入口在哪？** 默认只有窗口边缘 1 颗极淡小圆点：拖动移窗，单击展开主列 6 颗小圆点；最底部 ★ 小点向侧面展开第二列收藏圆点（顶部 + 一键收藏当前网站 / 本地视频 / 小说并记住场景，点击圆点秒切，右键删除），点最顶部主点一次性全收起。左 / 右侧切换、场景、智能聚焦、声音、防投屏开关与「清除登录态与缓存（Cookies）」都在状态栏菜单。
+- **控制入口在哪？** 默认只有窗口边缘 1 颗极淡小圆点：拖动移窗，单击展开主列 7 颗小圆点（含拟态吸管）；最底部 ★ 小点向侧面展开第二列收藏圆点（顶部 + 一键收藏当前网站 / 本地视频 / 小说并记住场景，点击圆点秒切，右键删除），点最顶部主点一次性全收起。左 / 右侧切换、场景、智能聚焦、声音、防投屏开关与「清除登录态与缓存（Cookies）」都在状态栏菜单。
+- **怎么让浮窗融进背景？** 点击侧边吸管小点或按 `⌥C`，再点一下浮窗背后的 App 即可。LazyScout 调用 macOS 原生 `NSColorSampler` 放大镜吸管，零录屏权限、无后台采样；采样得到的色相与感知亮度会转成同色系柔和 RGB 伪装线色。
 - **`⌥⇧B` 登录模式去哪了？** 已合并进 `⌥T` 二态切换：操作态可点击、原色并还原完整网页，摸鱼态回到穿透线稿。`⌥⇧B` 仍保留为 `⌥T` 的兼容别名。
 - **原生微信能用吗？** 暂不支持——微信没有网页版，嵌不进来。**WhatsApp、Telegram、Discord、Slack 网页版**完全支持：`⌥L` 加载后，需要回复时按 `⌥T` 进操作态直接打字。
 - **菜单栏图标不见了？** 菜单栏空间不足时，macOS 会把图标收进 `<<` 溢出区；再次双击 App 即可把隐藏的窗口叫回来。

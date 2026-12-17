@@ -125,8 +125,8 @@
   .dock {
     flex: none;
     width: 20px;
-    height: 44px;
-    padding: 4px 0;
+    height: 52px;
+    padding: 5px 0;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -147,6 +147,9 @@
     height: 5px;
     background: var(--accent);
     box-shadow: 0 0 0 2px var(--glow);
+  }
+  .dock i.pick {
+    background: var(--accent);
   }
   .dock i.star {
     width: auto;
@@ -255,13 +258,13 @@
   <div class="wrap">
     <div class="inner">
       <div class="head">
-        <div class="badge" id="badge">LazyScout · v0.4.3</div>
+        <div class="badge" id="badge">LazyScout · v0.5.0</div>
         <h1 id="title">摸鱼播放器</h1>
         <p class="sub" id="sub">边缘小点一键掌控，把视频/小说变成透明线稿。</p>
       </div>
       <div class="edge">
-        <div class="dock" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i class="star">★</i></div>
-        <p id="edge"><b>边缘小圆点</b>：拖动移窗 · 单击展开 6 颗按钮 · 底部 ★ 展开收藏列（+ 收藏）· 顶部点全收起</p>
+        <div class="dock" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i class="pick"></i><i class="star">★</i></div>
+        <p id="edge"><b>边缘小圆点</b>：拖动移窗 · 单击展开按钮（含吸管拟态 ⌥C 与底部 ★ 收藏列）· 顶部点全收起</p>
       </div>
       <div class="keys-block">
         <div class="keys-head">
@@ -281,7 +284,7 @@
       zh: {
         title: '摸鱼播放器',
         sub: '边缘小点一键掌控，把视频/小说变成透明线稿。',
-        edge: '<b>边缘小圆点</b>：拖动移窗 · 单击展开 6 颗按钮 · 底部 ★ 展开收藏列（+ 收藏）· 顶部点全收起',
+        edge: '<b>边缘小圆点</b>：拖动移窗 · 单击展开按钮（含吸管拟态 ⌥C 与底部 ★ 收藏列）· 顶部点全收起',
         keysName: '必背 4 键',
         keysMeta: '30 秒上手',
         rows: [
@@ -295,7 +298,7 @@
       en: {
         title: 'LazyScout',
         sub: 'One edge dot controls it all — turn any video or novel into transparent line art.',
-        edge: '<b>Edge Dot</b>: Drag to move · Click for 6 dots · Bottom ★ opens Marks (+ to save) · Top dot collapses all',
+        edge: '<b>Edge Dot</b>: Drag to move · Click for controls (incl. Mimic Eyedropper ⌥C &amp; ★ Marks) · Top dot collapses all',
         keysName: '4 core keys',
         keysMeta: '30-second setup',
         rows: [

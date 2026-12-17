@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Pure%20Swift-AppKit-F05138?logo=swift&logoColor=white" alt="Pure Swift / AppKit">
   <img src="https://img.shields.io/badge/Zero-Dependencies-2EA44F" alt="Zero Dependencies">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639" alt="MIT License"></a>
-  <a href="../../releases/tag/v0.4.3"><img src="https://img.shields.io/badge/version-v0.4.3-4C6EF5" alt="v0.4.3"></a>
+  <a href="../../releases/tag/v0.5.0"><img src="https://img.shields.io/badge/version-v0.5.0-4C6EF5" alt="v0.5.0"></a>
 </p>
 
 <p align="center">
@@ -25,8 +25,8 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.4.3"><strong>Download macOS App</strong></a> ·
-  <a href="#whats-new-in-v041">What's New</a> ·
+  <a href="../../releases/tag/v0.5.0"><strong>Download macOS App</strong></a> ·
+  <a href="#whats-new-in-v050">What's New</a> ·
   <a href="#why-lazyscout">Why LazyScout</a> ·
   <a href="#scene-modes">Scene Modes</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
@@ -41,14 +41,13 @@
   <em>Real capture: typing straight into spreadsheet cells through a live NBA broadcast rendered as real-time pencil sketch.</em>
 </p>
 
-## What's New in v0.4.1
+## What's New in v0.5.0
 
-v0.4.1 refines the minimal edge-dot interface: saved marks now open from the bottom of the edge dot column, and the menu bar can clear login state and cache in one click.
+v0.5.0 adds zero-permission one-click mimicry and cross-frame iframe Smart Focus, while keeping the minimal edge-dot interface intact.
 
-- **Edge Dot Dock + Saved Marks** — Out of the box there is only **one faint dot** on the window edge. Drag it to move the window, switch it between the left and right edge from the menu bar, and it stays hidden from screen sharing just like the player. Clicking expands the main column to **6 dots** in total; the bottom **`★`** dot opens a **second column of saved marks** to the side. The **`+`** at the top of that column saves the current website / local video / novel and remembers its scene in one click; click any mark dot to switch instantly, right-click to delete, and click the top main dot to collapse everything at once. You can start using LazyScout in **10 seconds with zero shortcuts**.
-- **Clear Login State & Cache (Cookies)** — A new menu-bar item clears website login state and cached data (Cookies) in one click.
-- **2-State Interactive / Stealth Toggle (`⌥T`)** — The old separate click-through and login modes are merged into two clear states. Press `⌥T` once to enter **Interactive**: clickable, Smart Focus paused, original color — click Douyin, log in, or search for a clip. Press `⌥T` again to return to **Stealth**: click-through, full disguise, Smart Focus restored. `⌥⇧B` is kept as a compatibility alias for `⌥T`.
-- **Rock-Solid Audio Sync** — Audio hooks are now injected at `document start` (`atDocumentStart`), traverse into Shadow DOM, keep a mute guard so nothing leaks while muted, and automatically lift pages that force `volume = 0` whenever sound is on. The "sometimes sound, sometimes not" bug is fixed at both ends.
+- **Zero-Permission One-Click Mimicry (`NSColorSampler` · `⌥C`)** — Click the eyedropper dot in the edge dock or press `⌥C` to summon the native macOS system magnifier eyedropper (**zero Screen Recording permission, zero background battery drain**). Click the app behind the window — Excel, VS Code, CAD, a terminal — and LazyScout extracts a soft RGB camouflage line color from perceived brightness and original hue. Live web streams, local video, and novel text all mimic the background in sync.
+- **Cross-Frame `<iframe>` Video Smart Focus** — Live pages such as Tencent Sports embed the `<video>` inside an `<iframe>`. Smart Focus now detects and focuses that video across frames, keeping Sketch and Grayscale modes aligned 1:1 with no double filtering or shifted canvas.
+- **v0.4.x Minimal Highlights Kept** — One collapsible edge dot with a second-column saved-marks dock (`★` + `+`), the two-state `⌥T` Interactive ↔ Stealth toggle (with `⌥⇧B` as a compatibility alias), and the two-way audio stability fix all remain in v0.5.0.
 
 ## Why LazyScout
 
@@ -67,7 +66,7 @@ A transparent video window is easy. A window that **disappears into your spreads
 
 ### Download (Recommended)
 
-1. Grab **`LazyScout-0.4.3.zip`** from the [v0.4.3 Release](../../releases/tag/v0.4.3).
+1. Grab **`LazyScout-0.5.0.zip`** from the [v0.5.0 Release](../../releases/tag/v0.5.0).
 2. Unzip and drag **`LazyScout.app`** into `/Applications`. (Chinese macOS shows it as **摸鱼播放器**; English macOS shows **LazyScout**.)
 3. Clear Gatekeeper once:
 
@@ -122,6 +121,7 @@ All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessib
 | `⌥ 1–4` | Switch scene: short video / landscape video / novel / news |
 | `⌥ L` | Load a link from the clipboard, or open a local video / `.txt` novel |
 | `⌥ F` | Smart Focus: extract the main video or article and snap to true aspect ratio (automatically suspended in Interactive mode and restored in Stealth) |
+| `⌥ C` | **Sample Background Camouflage (Mimic Eyedropper)** — sample the background behind the window with the native `NSColorSampler` magnifier eyedropper and apply a matching soft RGB camouflage color to line art / grayscale / novel text (zero permissions) |
 | `⌥ M` | Mute / unmute (muted by default) |
 | `⌥ - / =` | Lower / raise opacity (5%–100%) |
 | `⌥ ⇧ B` | Compatibility alias for `⌥ T` — the old login shortcut still toggles Interactive / Stealth |
@@ -135,11 +135,12 @@ All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessib
 <details>
 <summary><b>How It Works (the geeky bits)</b></summary>
 
-- **Three-stage SVG sketch filter**: the page (and each video frame, drawn to a 2D canvas outside `<body>`) runs through `feColorMatrix` luminance grayscale → a 3×3 **Laplacian edge detection** `feConvolveMatrix` (`-1 -1 -1 / -1 8 -1 / -1 -1 -1`) → a second `feColorMatrix` that maps edge intensity into the alpha channel. Background pixels become fully transparent; only the line color remains. A 5px gradient mask feathers all four sides so no 1px canvas frame ever shows.
+- **Three-stage SVG sketch filter**: the page (and each video frame, drawn to a 2D canvas outside `<body>`) runs through `feColorMatrix` luminance grayscale → a 3×3 **Laplacian edge detection** `feConvolveMatrix` (`-1 -1 -1 / -1 8 -1 / -1 -1 -1`) → a second `feColorMatrix` that maps edge intensity into the alpha channel. Background pixels become fully transparent; only the line color remains. A 5px gradient mask feathers all four sides so no 1px canvas frame ever shows. No Sobel operator is used — the edge pass is the 3×3 Laplacian.
 - **No throttled video redraw**: the real `<video>` is set to `opacity: 0.002` — invisible to you, but still "visible" to WebKit so decoding never throttles — while the sketch canvas is redrawn every frame via `requestAnimationFrame` + `requestVideoFrameCallback`. Frames track the display refresh rate; no 600ms polling stutter, no slideshow.
-- **Local video at 30fps**: `AVPlayerItemVideoOutput` feeds frames into Core Image `CILineOverlay` (or `CIColorControls` for grayscale) through a Metal-backed `CIContext`, rendered onto the overlay layer at 30fps.
-- **Lossless Smart Focus (`⌥F`)**: site rules (Douyin, Bilibili, YouTube, Xiaohongshu, Weibo, …) plus a generic scoring fallback (area, visibility, playback state, centrality) pick the primary `<video>`. An ancestor-chain whitelist keeps the video's path to `body` intact while hiding only off-path siblings — nodes are never deleted or moved, so playback, danmaku, and login state survive. It reads `videoWidth × videoHeight` and snaps the window to the true 16:9 / 9:16 / 21:9 / 4:3 ratio. Articles use semantic selectors + text-density scoring. Interactive mode (`⌥T`) suspends focus and restores the full page, then re-applies it on exit.
-- **Collapsible Edge Dot Dock + Saved Marks**: the default UI is one faint, draggable dot hosted in its own non-activating `NSPanel` (`canBecomeKey = false`) with `sharingType = .none`, so it hides from screen capture and screen sharing alongside the player. Clicking expands the main column to 6 dots; the bottom `★` dot opens a second column of saved marks to the side, where `+` saves the current website / local video / novel together with its scene, clicking a mark dot switches instantly, and right-click deletes a mark. Clicking the top main dot collapses everything at once. The dock's left/right edge is a menu bar setting, not another hotkey.
+- **Local video at 30fps**: `AVPlayerItemVideoOutput` feeds frames into Core Image `CILineOverlay` (or `CIColorControls` for grayscale) through a Metal-backed `CIContext`, and `CIColorMatrix` tints the line output to the active line / camouflage color, rendered onto the overlay layer at 30fps.
+- **Lossless Smart Focus (`⌥F`)**: site rules (Douyin, Bilibili, YouTube, Xiaohongshu, Weibo, …) plus a generic scoring fallback (area, visibility, playback state, centrality) pick the primary `<video>`. Smart Focus also probes same-origin and cross-origin iframe frames (such as Tencent Sports' embedded player), so a `<video>` inside an `<iframe>` is detected and focused across frames. An ancestor-chain whitelist keeps the video's path to `body` intact while hiding only off-path siblings — nodes are never deleted or moved, so playback, danmaku, and login state survive. It reads `videoWidth × videoHeight` and snaps the window to the true 16:9 / 9:16 / 21:9 / 4:3 ratio. Articles use semantic selectors + text-density scoring. Interactive mode (`⌥T`) suspends focus and restores the full page, then re-applies it on exit.
+- **Collapsible Edge Dot Dock + Saved Marks**: the default UI is one faint, draggable dot hosted in its own non-activating `NSPanel` (`canBecomeKey = false`) with `sharingType = .none`, so it hides from screen capture and screen sharing alongside the player. Clicking expands the main column to 7 dots (including the mimic eyedropper and bottom `★`); the bottom `★` dot opens a second column of saved marks to the side, where `+` saves the current website / local video / novel together with its scene, clicking a mark dot switches instantly, and right-click deletes a mark. Clicking the top main dot collapses everything at once. The dock's left/right edge is a menu bar setting, not another hotkey.
+- **Zero-permission mimicry (`⌥C`)**: uses macOS `NSColorSampler` to show the system magnifier eyedropper with zero Screen Recording permission and no background polling or battery drain. The sampled color is converted into a soft RGB camouflage tone from perceived brightness and original hue, then applied across the SVG sketch filter, local `CIColorMatrix` tint, grayscale mode, and novel text so the overlay blends into Excel, VS Code, CAD, or a terminal.
 - **2-state interaction**: the main borderless transparent `NSWindow` (`isOpaque = false`, `.floating`, `canJoinAllSpaces + fullScreenAuxiliary`) uses `sharingType = .none` to stay out of recording, screenshots, and screen sharing; `ignoresMouseEvents` provides Stealth click-through. `⌥T` is a single toggle between Stealth (click-through + disguise + Smart Focus) and Interactive (clickable + original color + full page, Smart Focus paused).
 - **Two-way audio sync**: audio state scripts are injected at `atDocumentStart` for every frame, walk into Shadow DOM to reach nested `video` / `audio` elements, and keep a central mute guard that re-applies muted state so nothing leaks while muted. In sound-on state, pages that force `volume = 0` are automatically lifted back to audible — fixing the "sometimes sound, sometimes not" issue in both directions. Local playback uses `AVPlayer.isMuted` on the same mute state.
 - **Zero-permission native core**: Carbon `RegisterEventHotKey` for global hotkeys (no Accessibility permission), `WKWebView` for web pages, a pure Swift `.txt` reader with UTF-8 / GB18030 / GBK detection, and per-scene `UserDefaults` persistence. Single `swiftc` build, zero third-party packages.
@@ -150,7 +151,8 @@ All shortcuts are global `⌥` combos powered by Carbon hot keys — no Accessib
 <summary><b>Known Limitations &amp; FAQ</b></summary>
 
 - **macOS 14+ only.** Built and tested for macOS 14 Sonoma and later; macOS only. `./build_app.sh` builds for your current arch — add `--universal` for Apple Silicon + Intel.
-- **Where are the controls?** Out of the box there is only one faint dot on the window edge. Drag it to move the window, click it to expand a main column of 6 dots, and click the bottom `★` dot to open the second column of saved marks (`+` saves the current website / local video / novel with its scene; click a mark dot to switch instantly, right-click to delete). Click the top main dot to collapse everything. Switch the dock between the left and right edge in the menu bar, and find scenes, Smart Focus, audio, anti-capture stealth, and **Clear Login State & Cache (Cookies)** there too.
+- **Where are the controls?** Out of the box there is only one faint dot on the window edge. Drag it to move the window, click it to expand a main column of 7 dots (including the mimic eyedropper), and click the bottom `★` dot to open the second column of saved marks (`+` saves the current website / local video / novel with its scene; click a mark dot to switch instantly, right-click to delete). Click the top main dot to collapse everything. Switch the dock between the left and right edge in the menu bar, and find scenes, Smart Focus, audio, anti-capture stealth, and **Clear Login State & Cache (Cookies)** there too.
+- **How do I blend into my background?** Click the eyedropper dot or press `⌥C`, then click the app behind the overlay. LazyScout calls the native macOS `NSColorSampler` magnifier eyedropper, so it requires zero Screen Recording permission and runs no background sampling; the sampled hue and perceived brightness become a soft RGB camouflage line color.
 - **Where did `⌥⇧B` login mode go?** It was folded into the two-state `⌥T` toggle: Interactive mode is clickable, original color, and restores the full page; Stealth mode returns to click-through sketch. `⌥⇧B` still works as a compatibility alias for `⌥T`.
 - **Does native WeChat work?** No — WeChat has no web version, so it can't be embedded. Web messengers **WhatsApp, Telegram, Discord, and Slack** all work: load them with `⌥L`, and press `⌥T` to switch to Interactive whenever you want to reply directly.
 - **Menu bar icon disappeared?** When the menu bar runs out of room, macOS tucks the icon into the `<<` overflow area. Double-click LazyScout again to bring the hidden window back.

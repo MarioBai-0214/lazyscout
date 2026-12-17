@@ -19,7 +19,7 @@ let kDefaultDisplayMode = 1 // 0 原色 1 线稿 2 灰度隐身
 // 侧边可收起微圆点栏（Edge Dot Dock）
 let kEdgeDockWidth: CGFloat = 22
 let kEdgeDockDotHeight: CGFloat = 22
-let kEdgeDockActionCount = 6
+let kEdgeDockActionCount = 7
 let kEdgeDockActionRowHeight: CGFloat = 22
 let kEdgeDockActionButtonSize: CGFloat = 20
 let kEdgeDockDragThreshold: CGFloat = 3
@@ -96,6 +96,7 @@ enum HotKey: UInt32 {
     case scene3 = 14
     case scene4 = 15
     case smartFocus = 16
+    case mimicSample = 17
 }
 
 func log(_ message: String) {
@@ -130,8 +131,8 @@ final class EdgeDockPanel: NSPanel {
 }
 
 /// 侧边可收起微圆点栏视图：
-/// 收起态只显示最顶部一颗极淡小圆点；单击切换展开/收起下方 6 颗圆形微按钮；
-/// 第 6 颗按钮可在主列侧面展开第二列 Mark 微圆点（最上面是 + 加号）；
+/// 收起态只显示最顶部一颗极淡小圆点；单击切换展开/收起下方 7 颗圆形微按钮；
+/// 最底部第 7 颗按钮可在主列侧面展开第二列 Mark 微圆点（最上面是 + 加号）；
 /// 按住拖动超过 3pt 则丝滑拖动整个主窗口，绝不误触展开/收起。
 final class EdgeDockView: NSView {
     private enum HitTarget: Equatable {
@@ -162,6 +163,15 @@ final class EdgeDockView: NSView {
             needsDisplay = true
             refreshTooltip()
         }
+    }
+    var mimicActive = false {
+        didSet {
+            guard oldValue != mimicActive else { return }
+            needsDisplay = true
+        }
+    }
+    var mimicColor = NSColor(calibratedRed: 0.16, green: 0.18, blue: 0.22, alpha: 1.0) {
+        didSet { needsDisplay = true }
     }
     var actionSymbols: [String] = [] {
         didSet { needsDisplay = true }
@@ -461,13 +471,23 @@ final class EdgeDockView: NSView {
         let isToggle = actionIndex == 1
         let isMarkToggle = actionIndex == kEdgeDockActionCount
         let isMute = actionIndex == 3
+        let isMimic = actionIndex == 5
         let circle = NSBezierPath(ovalIn: rect)
 
         var fillColor: NSColor
         var iconColor: NSColor
+        var highlightStroke: NSColor?
         if isToggle && interactiveActive {
             fillColor = NSColor(calibratedRed: 0.16, green: 0.74, blue: 0.54, alpha: hovered ? 0.98 : 0.90)
             iconColor = NSColor(calibratedWhite: 1.0, alpha: 0.98)
+        } else if isMimic && mimicActive {
+            // 拟态激活：用所提取的拟态色柔和着色，并加一圈高亮描边
+            fillColor = mimicColor.withAlphaComponent(hovered ? 0.98 : 0.88)
+            let lum = 0.2126 * mimicColor.redComponent + 0.7152 * mimicColor.greenComponent + 0.0722 * mimicColor.blueComponent
+            iconColor = lum > 0.55
+                ? NSColor(calibratedWhite: 0.08, alpha: 0.96)
+                : NSColor(calibratedWhite: 1.0, alpha: 0.98)
+            highlightStroke = NSColor(calibratedWhite: 1.0, alpha: hovered ? 0.92 : 0.70)
         } else if isMarkToggle && markDockExpanded {
             fillColor = NSColor(calibratedRed: 0.90, green: 0.64, blue: 0.16, alpha: hovered ? 0.98 : 0.92)
             iconColor = NSColor(calibratedWhite: 1.0, alpha: 0.98)
@@ -483,8 +503,13 @@ final class EdgeDockView: NSView {
         }
         fillColor.setFill()
         circle.fill()
-        NSColor(calibratedWhite: 1.0, alpha: hovered ? 0.62 : 0.26).setStroke()
-        circle.lineWidth = 0.7
+        if let highlightStroke = highlightStroke {
+            highlightStroke.setStroke()
+            circle.lineWidth = hovered ? 1.3 : 1.1
+        } else {
+            NSColor(calibratedWhite: 1.0, alpha: hovered ? 0.62 : 0.26).setStroke()
+            circle.lineWidth = 0.7
+        }
         circle.stroke()
 
         let symbolName: String
@@ -648,6 +673,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var visibilityItem: NSMenuItem?
     var interactiveModeItem: NSMenuItem?
     var edgeDockSideItem: NSMenuItem?
+    var mimicMenuItem: NSMenuItem?
+    var mimicLineModeItem: NSMenuItem?
     var marksRootItem: NSMenuItem?
     var addMarkMenuItem: NSMenuItem?
     var marksMenuItems: [NSMenuItem] = []
@@ -679,8 +706,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var hideFromScreenShare = true
     var smartFocus = true
     var autoFitAspect = true
-    var lineMode = 0 // 0 自动（跟随外观） 1 深色线条 2 浅色线条
+    var lineMode = 0 // 0 自动（跟随外观） 1 深色线条 2 浅色线条 3 拟态（吸管采色）
     var lineModeItems: [NSMenuItem] = []
+    // 零权限一次采集拟态配色（NSColorSampler 提取的背景色 -> 伪装线稿 RGB）
+    var mimicLineR: Double = 0.16
+    var mimicLineG: Double = 0.18
+    var mimicLineB: Double = 0.22
+    var mimicBgHex: String = ""
+    var mimicHasSample: Bool = false
     var languageMode = 0 // 0 自动跟随系统 1 中文 2 English
     var languageItems: [NSMenuItem] = []
     var smartFocusItem: NSMenuItem?
@@ -749,6 +782,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             smartFocus = true
             autoFitAspect = true
             lineMode = 0
+            mimicLineR = 0.16
+            mimicLineG = 0.18
+            mimicLineB = 0.22
+            mimicBgHex = ""
+            mimicHasSample = false
             languageMode = 0
             loginModeActive = false
             loginSavedDisplayMode = kDefaultDisplayMode
@@ -786,6 +824,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 "smartFocus": true,
                 "autoFitAspect": true,
                 "lineMode": 0,
+                "mimicLineR": 0.16,
+                "mimicLineG": 0.18,
+                "mimicLineB": 0.22,
+                "mimicBgHex": "",
+                "mimicHasSample": false,
                 "languageMode": 0,
                 "loginModeActive": false,
                 "loginSavedGhost": migratedLoginSavedDisplayMode != 0,
@@ -804,7 +847,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             hideFromScreenShare = defaults.bool(forKey: "hideFromScreenShare")
             smartFocus = defaults.bool(forKey: "smartFocus")
             autoFitAspect = defaults.bool(forKey: "autoFitAspect")
-            lineMode = max(0, min(2, defaults.integer(forKey: "lineMode")))
+            lineMode = max(0, min(3, defaults.integer(forKey: "lineMode")))
+            mimicLineR = defaults.double(forKey: "mimicLineR")
+            mimicLineG = defaults.double(forKey: "mimicLineG")
+            mimicLineB = defaults.double(forKey: "mimicLineB")
+            mimicBgHex = defaults.string(forKey: "mimicBgHex") ?? ""
+            mimicHasSample = defaults.bool(forKey: "mimicHasSample")
             languageMode = max(0, min(2, defaults.integer(forKey: "languageMode")))
             loginModeActive = defaults.bool(forKey: "loginModeActive")
             loginSavedDisplayMode = max(0, min(2, defaults.integer(forKey: "loginSavedDisplayMode")))
@@ -1280,13 +1328,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
               '.stealth-ghost-video-canvas { -webkit-mask-image: linear-gradient(to right, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%), linear-gradient(to bottom, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%) !important; -webkit-mask-composite: source-in !important; mask-image: linear-gradient(to right, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%), linear-gradient(to bottom, transparent 0px, black 5px, black calc(100% - 5px), transparent 100%) !important; mask-composite: intersect !important; }';
             (document.head || document.documentElement).appendChild(style);
           }
-          function ensureSvg(rgb) {
+          function ensureSvg(r, g, b) {
+            var cr = Number(r);
+            if (!isFinite(cr)) cr = 0.07;
+            var cg = (typeof g === 'number' && isFinite(g)) ? Number(g) : cr;
+            var cb = (typeof b === 'number' && isFinite(b)) ? Number(b) : cr;
+            if (!isFinite(cg)) cg = cr;
+            if (!isFinite(cb)) cb = cr;
+            var key = cr + ',' + cg + ',' + cb;
             var existing = document.getElementById(svgId);
             if (existing) {
-              if (window.__stealthGhostRgb === rgb) return;
+              if (window.__stealthGhostRgb === key) return;
               existing.remove();
             }
-            window.__stealthGhostRgb = rgb;
+            window.__stealthGhostRgb = key;
             var ns = 'http://www.w3.org/2000/svg';
             var svg = document.createElementNS(ns, 'svg');
             svg.setAttribute('id', svgId);
@@ -1302,11 +1357,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             filter.setAttribute('width', '110%');
             filter.setAttribute('height', '110%');
             filter.setAttribute('color-interpolation-filters', 'sRGB');
-            var c = Number(rgb).toFixed(3);
+            var csR = cr.toFixed(3);
+            var csG = cg.toFixed(3);
+            var csB = cb.toFixed(3);
             filter.innerHTML =
               '<feColorMatrix type="matrix" values="0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0.2126 0.7152 0.0722 0 0  0 0 0 1 0" result="gray"/>' +
               '<feConvolveMatrix in="gray" order="3" kernelMatrix="-1 -1 -1 -1 8 -1 -1 -1 -1" divisor="1" bias="0" targetX="1" targetY="1" edgeMode="duplicate" preserveAlpha="true" result="edges"/>' +
-              '<feColorMatrix in="edges" type="matrix" values="0 0 0 0 ' + c + '  0 0 0 0 ' + c + '  0 0 0 0 ' + c + '  2.4 2.4 2.4 0 0"/>';
+              '<feColorMatrix in="edges" type="matrix" values="0 0 0 0 ' + csR + '  0 0 0 0 ' + csG + '  0 0 0 0 ' + csB + '  2.4 2.4 2.4 0 0"/>';
             defs.appendChild(filter);
             svg.appendChild(defs);
             document.documentElement.appendChild(svg);
@@ -1617,14 +1674,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
               if (ghostVideoOn) ghostScheduleDraw();
             });
           } catch (e) {}
-          window.__stealthGhost = function (modeArg, rgb, sceneArg) {
+          window.__stealthGhost = function (modeArg, rgbOrR, sceneArg, gArg, bArg) {
             try {
               var mode = (modeArg === true) ? 1 : (modeArg === false || modeArg === null || modeArg === undefined) ? 0 : Number(modeArg);
               if (!isFinite(mode)) mode = mode ? 1 : 0;
               mode = Math.round(mode);
               if (mode < 0 || mode > 2) mode = mode ? 1 : 0;
               window.__stealthGhostMode = mode;
-              var value = (typeof rgb === 'number' && isFinite(rgb)) ? rgb : 0.07;
+              var hasG = (typeof gArg === 'number' && isFinite(gArg));
+              var hasB = (typeof bArg === 'number' && isFinite(bArg));
+              var threeChannel = hasG && hasB && typeof rgbOrR === 'number' && isFinite(rgbOrR);
+              var cr = 0.07, cg = 0.07, cb = 0.07;
+              if (threeChannel) {
+                cr = Number(rgbOrR);
+                cg = Number(gArg);
+                cb = Number(bArg);
+              } else {
+                var raw = (typeof rgbOrR === 'number' && isFinite(rgbOrR)) ? Number(rgbOrR) : 0.07;
+                cr = raw; cg = raw; cb = raw;
+              }
+              var value = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
               ghostLineColor = value;
               // 向下兼容：只传 2 个参数时 scene 默认为 1（短视频）
               var scene = 1;
@@ -1637,15 +1706,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
               window.__stealthGhostScene = scene;
               ensureStyle();
               var root = document.documentElement;
-              // 根据线稿颜色（深色线条/浅色底 vs 浅色线条/深色底）选择柔和单色文字
-              var novelInk = value < 0.5 ? 'rgba(22,24,28,0.88)' : 'rgba(240,242,246,0.88)';
-              var newsInk = value < 0.5 ? 'rgba(22,24,28,0.92)' : 'rgba(240,242,246,0.92)';
+              // 三通道 RGB（含拟态采色）在小说/新闻模式下直接用同色系柔和墨色；旧单参数灰度保持黑白柔和文字
+              var novelInk, newsInk;
+              if (threeChannel) {
+                var inkR = Math.max(0, Math.min(255, Math.round(cr * 255)));
+                var inkG = Math.max(0, Math.min(255, Math.round(cg * 255)));
+                var inkB = Math.max(0, Math.min(255, Math.round(cb * 255)));
+                var rgbInk = 'rgba(' + inkR + ',' + inkG + ',' + inkB + ',0.90)';
+                novelInk = rgbInk;
+                newsInk = rgbInk;
+              } else {
+                novelInk = value < 0.5 ? 'rgba(22,24,28,0.88)' : 'rgba(240,242,246,0.88)';
+                newsInk = value < 0.5 ? 'rgba(22,24,28,0.92)' : 'rgba(240,242,246,0.92)';
+              }
               try {
                 root.style.setProperty('--stealth-novel-ink', novelInk);
                 root.style.setProperty('--stealth-news-ink', newsInk);
               } catch (e) {}
               if (mode === 1) {
-                ensureSvg(value);
+                ensureSvg(cr, cg, cb);
                 root.classList.remove('stealth-dim');
                 root.classList.toggle('stealth-ghost', true);
                 ghostStartVideos();
@@ -2625,11 +2704,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             disguiseTip = L("换伪装：线稿 / 灰度 / 原色（⌥G）", "Change Disguise: Sketch / Gray / Color (⌥G)")
         }
         let muteTip = muted ? L("取消静音（⌥M）", "Unmute (⌥M)") : L("静音（⌥M）", "Mute (⌥M)")
+        let mimicTip = L("拟态吸管：点一次采集背景色（⌥C）", "Mimic Eyedropper: Sample Background (⌥C)")
         view.actionTooltips = [
             toggleTip,
             disguiseTip,
             muteTip,
             L("换内容：链接 / 本地视频 / 小说", "Change Content: Link / Video / Novel"),
+            mimicTip,
             L("隐藏窗口并暂停（⌥H）", "Hide & Pause (⌥H)"),
             markDockExpanded
                 ? L("收起收藏 Mark 列表", "Collapse Marks")
@@ -2651,9 +2732,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             disguiseSymbol,
             muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
             "folder.fill",
+            "eyedropper",
             "eye.slash.fill",
             "star.fill"
         ]
+        let mimicOn = lineMode == 3 && mimicHasSample
+        view.mimicActive = mimicOn
+        view.mimicColor = NSColor(
+            srgbRed: CGFloat(max(0.0, min(1.0, mimicLineR))),
+            green: CGFloat(max(0.0, min(1.0, mimicLineG))),
+            blue: CGFloat(max(0.0, min(1.0, mimicLineB))),
+            alpha: 1.0
+        )
         let visibleMarks = Array(savedMarks.prefix(kEdgeDockMaxVisibleMarks))
         view.markAddTooltip = L("收藏当前页面", "Mark Current Page")
         view.markBadges = visibleMarks.map { $0.badge }
@@ -2673,8 +2763,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case 2: toggleGhost()
         case 3: toggleMute()
         case 4: showEdgeContentMenu()
-        case 5: hideWindow()
-        case 6: toggleMarkDockExpanded()
+        case 5: sampleMimicBackground()
+        case 6: hideWindow()
+        case 7: toggleMarkDockExpanded()
         default: break
         }
     }
@@ -3025,6 +3116,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         defaults.set(smartFocus, forKey: "smartFocus")
         defaults.set(autoFitAspect, forKey: "autoFitAspect")
         defaults.set(lineMode, forKey: "lineMode")
+        defaults.set(mimicLineR, forKey: "mimicLineR")
+        defaults.set(mimicLineG, forKey: "mimicLineG")
+        defaults.set(mimicLineB, forKey: "mimicLineB")
+        defaults.set(mimicBgHex, forKey: "mimicBgHex")
+        defaults.set(mimicHasSample, forKey: "mimicHasSample")
         defaults.set(languageMode, forKey: "languageMode")
         defaults.set(edgeDockSide, forKey: "edgeDockSide")
         defaults.set(loginModeActive, forKey: "loginModeActive")
@@ -3776,11 +3872,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: 魔术布（线稿层）
 
-    func ghostLineColor() -> Double {
-        if lineMode == 1 { return 0.05 }
-        if lineMode == 2 { return 0.95 }
+    /// 纯计算：从用户吸管采到的背景色提取三通道拟态线稿色与背景/线条 HEX
+    func computeMimicLineRGB(from color: NSColor) -> (r: Double, g: Double, b: Double, bgHex: String, lineHex: String, isDarkBg: Bool) {
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        var rComp: CGFloat = 0.5
+        var gComp: CGFloat = 0.5
+        var bComp: CGFloat = 0.5
+        var aComp: CGFloat = 1.0
+        srgb.getRed(&rComp, green: &gComp, blue: &bComp, alpha: &aComp)
+        let br = max(0.0, min(1.0, Double(rComp)))
+        let bg = max(0.0, min(1.0, Double(gComp)))
+        let bb = max(0.0, min(1.0, Double(bComp)))
+
+        let lum = 0.2126 * br + 0.7152 * bg + 0.0722 * bb
+        var hComp: CGFloat = 0
+        var sComp: CGFloat = 0
+        var vComp: CGFloat = 0
+        var hAlpha: CGFloat = 1.0
+        srgb.getHue(&hComp, saturation: &sComp, brightness: &vComp, alpha: &hAlpha)
+        let hue = Double(hComp)
+        let sat = max(0.0, min(1.0, Double(sComp)))
+
+        let outS: Double
+        let outB: Double
+        if lum >= 0.50 {
+            // 浅色背景：保留原色相，压成柔和深色伪装线
+            if sat < 0.08 {
+                outS = 0.04
+                outB = 0.16
+            } else {
+                outS = min(max(sat * 1.15, 0.18), 0.48)
+                outB = max(0.14, min(0.28, 0.26 - (lum - 0.5) * 0.16))
+            }
+        } else {
+            // 深色背景：保留原色相，提成柔和亮色伪装线
+            if sat < 0.08 {
+                outS = 0.05
+                outB = 0.76
+            } else {
+                outS = min(max(sat * 1.10, 0.16), 0.44)
+                outB = min(0.84, max(0.68, 0.72 + (0.5 - lum) * 0.20))
+            }
+        }
+
+        let outColor = NSColor(hue: CGFloat(hue), saturation: CGFloat(outS), brightness: CGFloat(outB), alpha: 1.0)
+            .usingColorSpace(.sRGB) ?? NSColor(srgbRed: CGFloat(outB), green: CGFloat(outB), blue: CGFloat(outB), alpha: 1.0)
+        var outRComp: CGFloat = 0
+        var outGComp: CGFloat = 0
+        var outBComp: CGFloat = 0
+        var outAlpha: CGFloat = 1.0
+        outColor.getRed(&outRComp, green: &outGComp, blue: &outBComp, alpha: &outAlpha)
+        let outR = max(0.0, min(1.0, Double(outRComp)))
+        let outG = max(0.0, min(1.0, Double(outGComp)))
+        let outBValue = max(0.0, min(1.0, Double(outBComp)))
+
+        func hexString(_ r: Double, _ g: Double, _ b: Double) -> String {
+            func channel(_ value: Double) -> Int {
+                max(0, min(255, Int((value * 255.0).rounded())))
+            }
+            return String(format: "#%02X%02X%02X", channel(r), channel(g), channel(b))
+        }
+        return (
+            r: outR,
+            g: outG,
+            b: outBValue,
+            bgHex: hexString(br, bg, bb),
+            lineHex: hexString(outR, outG, outBValue),
+            isDarkBg: lum < 0.50
+        )
+    }
+
+    func ghostLineRGB() -> (r: Double, g: Double, b: Double) {
+        if lineMode == 3 && mimicHasSample {
+            return (mimicLineR, mimicLineG, mimicLineB)
+        }
+        if lineMode == 1 { return (0.05, 0.05, 0.05) }
+        if lineMode == 2 { return (0.95, 0.95, 0.95) }
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return dark ? 0.95 : 0.05
+        return dark ? (0.95, 0.95, 0.95) : (0.05, 0.05, 0.05)
+    }
+
+    func ghostLineColor() -> Double {
+        let rgb = ghostLineRGB()
+        return 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b
     }
 
     func ghostActive() -> Bool {
@@ -3794,15 +3968,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applyGhost() {
         let active = ghostActive()
         let mode = active ? displayMode : 0
-        let color = String(format: "%.2f", ghostLineColor())
+        let rgb = ghostLineRGB()
+        let rStr = String(format: "%.3f", rgb.r)
+        let gStr = String(format: "%.3f", rgb.g)
+        let bStr = String(format: "%.3f", rgb.b)
         let scene = sceneMode.rawValue
         // 每个文档（含跨进程 iframe）各自套滤镜：主文档的 CSS filter 管不到跨进程 iframe 的内部，
         // 各帧的脚本会各自把自己的视频/画布单独处理，避免每帧重算整帧滤镜。
         // 本地视频播放时 webView 已隐藏并卸载为空页，不再向隐藏页面注入魔术布轮询。
         if !(webView?.isHidden ?? true) {
-            applyGhostJS(mode: mode, rgb: color, scene: scene)
+            applyGhostJS(mode: mode, r: rStr, g: gStr, b: bStr, scene: scene)
             for frame in ghostFrames where !frame.isMainFrame {
-                applyGhostJS(mode: mode, rgb: color, scene: scene, frame: frame)
+                applyGhostJS(mode: mode, r: rStr, g: gStr, b: bStr, scene: scene, frame: frame)
             }
             if case .novel = currentSource {
                 applyNovelStyle()
@@ -3827,8 +4004,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// 页面是 SPA / iframe 套壳时，documentEnd 钩子常常等不到（长加载页面不会触发 didFinish），
     /// 所以脚本提前到 documentStart，并在文档未就绪时短暂重试，直到 __stealthGhost 真正生效。
-    private func applyGhostJS(mode: Int, rgb: String, scene: Int, attempt: Int = 0, frame: WKFrameInfo? = nil) {
-        let js = "(function(){ if (!window.__stealthGhost) return false; window.__stealthGhost(\(mode), \(rgb), \(scene)); return true; })()"
+    private func applyGhostJS(mode: Int, r: String, g: String, b: String, scene: Int, attempt: Int = 0, frame: WKFrameInfo? = nil) {
+        // 注意 __stealthGhost(modeArg, rgbOrR, sceneArg, gArg, bArg) 的参数顺序
+        let js = "(function(){ if (!window.__stealthGhost) return false; window.__stealthGhost(\(mode), \(r), \(scene), \(g), \(b)); return true; })()"
         let handle: (Bool) -> Void = { [weak self] applied in
             guard let self = self else { return }
             let sceneNeedsCss = scene == 3 || scene == 4
@@ -3839,7 +4017,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     guard let self = self, self.displayMode == mode, self.sceneMode.rawValue == scene, !(self.webView?.isHidden ?? false) else { return }
                     let stillActive = self.ghostActive() || (sceneNeedsCss && self.sceneMode.rawValue == scene)
                     guard stillActive else { return }
-                    self.applyGhostJS(mode: mode, rgb: rgb, scene: scene, attempt: attempt + 1, frame: frame)
+                    self.applyGhostJS(mode: mode, r: r, g: g, b: b, scene: scene, attempt: attempt + 1, frame: frame)
                 }
             }
         }
@@ -3875,9 +4053,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if ghostFrames.count > 60 { ghostFrames.removeFirst(ghostFrames.count - 60) }
         }
         let mode = ghostActive() ? displayMode : 0
-        let color = String(format: "%.2f", ghostLineColor())
+        let rgb = ghostLineRGB()
+        let rStr = String(format: "%.3f", rgb.r)
+        let gStr = String(format: "%.3f", rgb.g)
+        let bStr = String(format: "%.3f", rgb.b)
         if webView?.isHidden != true {
-            applyGhostJS(mode: mode, rgb: color, scene: sceneMode.rawValue, frame: frame)
+            applyGhostJS(mode: mode, r: rStr, g: gStr, b: bStr, scene: sceneMode.rawValue, frame: frame)
             applySmartFocusJS(frame: frame, attempt: 0)
         }
         applyMuted()
@@ -3972,11 +4153,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func toggleLoginMode() { toggleInteractiveMode() }
 
     func setLineMode(_ mode: Int) {
-        lineMode = max(0, min(2, mode))
+        lineMode = max(0, min(3, mode))
         applyGhost()
         saveState()
         updateMenuStates()
-        flash([L("自动", "Auto"), L("深色线条", "Dark Lines"), L("浅色线条", "Light Lines")][lineMode])
+        flash([L("自动", "Auto"), L("深色线条", "Dark Lines"), L("浅色线条", "Light Lines"), L("拟态", "Mimic")][lineMode])
+    }
+
+    /// 零权限一次采集拟态吸管：用 AppKit 原生 NSColorSampler 采集背景色，
+    /// 采样瞬间短暂隐藏自身窗口与小点栏，避免吸到播放器自己的线稿。
+    func sampleMimicBackground() {
+        let wasVisible = window?.isVisible ?? false
+        if wasVisible {
+            window?.orderOut(nil)
+            edgeDockPanel?.orderOut(nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            NSColorSampler().show { [weak self] picked in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    let restoreWindow = {
+                        if wasVisible {
+                            self.window?.orderFrontRegardless()
+                            self.syncEdgeDockVisibility()
+                        }
+                    }
+                    guard let picked = picked else {
+                        // 用户按 Esc 取消：恢复显示，不改任何状态
+                        restoreWindow()
+                        return
+                    }
+                    let res = self.computeMimicLineRGB(from: picked)
+                    self.mimicLineR = res.r
+                    self.mimicLineG = res.g
+                    self.mimicLineB = res.b
+                    self.mimicBgHex = res.bgHex
+                    self.mimicHasSample = true
+                    self.lineMode = 3
+                    if self.loginModeActive {
+                        self.exitInteractiveModeSilently()
+                    }
+                    self.displayMode = 1
+                    restoreWindow()
+                    self.applyGhost()
+                    self.saveState()
+                    self.rebuildStatusMenu()
+                    self.updateStatusIcon()
+                    self.updateMenuStates()
+                    self.refreshEdgeDock()
+                    self.flash(self.L("拟态已提取 \(res.bgHex)", "Camouflage: \(res.bgHex)"))
+                }
+            }
+        }
     }
 
     func refreshGhostTimer() {
@@ -4031,14 +4259,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             filter.setValue(0.1, forKey: "inputThreshold")
             filter.setValue(50.0, forKey: "inputContrast")
             guard let lineImage = filter.outputImage else { return }
-            let color = CGFloat(ghostLineColor())
+            let rgb = ghostLineRGB()
             let recolor = CIFilter(name: "CIColorMatrix")
             recolor?.setValue(lineImage, forKey: kCIInputImageKey)
             recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputRVector")
             recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputGVector")
             recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputBVector")
             recolor?.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
-            recolor?.setValue(CIVector(x: color, y: color, z: color, w: 0), forKey: "inputBiasVector")
+            // 保持原始 Alpha（透明背景不变），仅把可见线条染成拟态/灰度三通道色
+            recolor?.setValue(CIVector(x: CGFloat(rgb.r), y: CGFloat(rgb.g), z: CGFloat(rgb.b), w: 0), forKey: "inputBiasVector")
             let recolored = recolor?.outputImage ?? lineImage
             outputImage = recolored.cropped(to: recolored.extent)
         }
@@ -4072,6 +4301,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         addMarkMenuItem = nil
         clearAllMarksItem = nil
         clearCookiesItem = nil
+        mimicMenuItem = nil
+        mimicLineModeItem = nil
 
         let visibility = NSMenuItem(title: L("隐藏窗口　⌥H", "Hide Window　⌥H"), action: #selector(actionToggleVisibility), keyEquivalent: "")
         visibility.target = self
@@ -4174,6 +4405,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             entry.tag = idx
             lineMenu.addItem(entry)
             lineModeItems.append(entry)
+        }
+        let sampleMimicEntry = NSMenuItem(title: L("拟态吸管采集背景（⌥C）", "Sample Background Camouflage (⌥C)"), action: #selector(actionSampleMimicBackground), keyEquivalent: "")
+        sampleMimicEntry.target = self
+        lineMenu.addItem(sampleMimicEntry)
+        mimicMenuItem = sampleMimicEntry
+        if mimicHasSample {
+            let mimicEntry = NSMenuItem(title: L("拟态配色（\(mimicBgHex)）", "Mimic Color (\(mimicBgHex))"), action: #selector(actionSetLineMode(_:)), keyEquivalent: "")
+            mimicEntry.target = self
+            mimicEntry.tag = 3
+            lineMenu.addItem(mimicEntry)
+            lineModeItems.append(mimicEntry)
+            mimicLineModeItem = mimicEntry
         }
         lineRoot.submenu = lineMenu
         menu.addItem(lineRoot)
@@ -4321,6 +4564,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         hideFromScreenShareItem?.state = hideFromScreenShare ? .on : .off
         hideFromScreenShareItem?.title = hideFromScreenShare ? L("防投屏/防录屏隐身（已开启）", "Hide from Screen Share/Recording (On)") : L("防投屏/防录屏隐身（已关闭）", "Hide from Screen Share/Recording (Off)")
         for item in lineModeItems { item.state = item.tag == lineMode ? .on : .off }
+        mimicLineModeItem?.title = L("拟态配色（\(mimicBgHex)）", "Mimic Color (\(mimicBgHex))")
         smartFocusItem?.state = smartFocus ? .on : .off
         autoFitAspectItem?.state = autoFitAspect ? .on : .off
         for item in languageItems { item.state = item.tag == languageMode ? .on : .off }
@@ -4375,7 +4619,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             ("scene2", UInt32(kVK_ANSI_2), optionMods, .scene2),
             ("scene3", UInt32(kVK_ANSI_3), optionMods, .scene3),
             ("scene4", UInt32(kVK_ANSI_4), optionMods, .scene4),
-            ("smartFocus", UInt32(kVK_ANSI_F), optionMods, .smartFocus)
+            ("smartFocus", UInt32(kVK_ANSI_F), optionMods, .smartFocus),
+            ("mimicSample", UInt32(kVK_ANSI_C), optionMods, .mimicSample)
         ]
         for (name, keyCode, modifiers, id) in defs {
             var ref: EventHotKeyRef?
@@ -4404,6 +4649,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .scene3: setSceneMode(.novel)
         case .scene4: setSceneMode(.news)
         case .smartFocus: toggleSmartFocus()
+        case .mimicSample: sampleMimicBackground()
         }
     }
 
@@ -4639,6 +4885,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func actionClearAllMarks() { clearAllMarks() }
     @objc func actionClearCookiesCache() { clearCookiesAndCache() }
     @objc func actionSetLineMode(_ sender: NSMenuItem) { setLineMode(sender.tag) }
+    @objc func actionSampleMimicBackground() { sampleMimicBackground() }
     @objc func actionToggleSmartFocus() { toggleSmartFocus() }
     @objc func actionToggleAutoFitAspect() { toggleAutoFitAspect() }
     @objc func actionOpacityUp() { stepOpacity(kOpacityStep) }
@@ -5011,8 +5258,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let expandedHeight = kEdgeDockDotHeight + CGFloat(kEdgeDockActionCount) * kEdgeDockActionRowHeight
             let expandedOK = edgeDockExpanded
                 && dockView.isExpanded
-                && dockView.visibleDotCount == 7
-                && dockView.visibleActionButtonCount == 6
+                && dockView.visibleDotCount == 8
+                && dockView.visibleActionButtonCount == 7
                 && abs(dockPanel.frame.height - expandedHeight) < 0.5
                 && abs(dockPanel.frame.maxY - window.frame.maxY) <= 1.0
                 && dockPanel.frame.minY >= dockVisible.minY - 0.5
@@ -5052,14 +5299,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             savedMarks = []
             refreshEdgeDock()
             positionEdgeDock()
-            let markButtonOK = dockView.actionButtonCount == 6
-                && dockView.actionSymbols.count == 6
-                && (dockView.actionSymbols[5] == "star.fill" || dockView.actionSymbols[5] == "bookmark.fill")
-                && dockView.actionTooltips.count == 6
+            let markButtonOK = dockView.actionButtonCount == 7
+                && dockView.actionSymbols.count == 7
+                && dockView.actionSymbols[4] == "eyedropper"
+                && (dockView.actionSymbols[6] == "star.fill" || dockView.actionSymbols[6] == "bookmark.fill")
+                && dockView.actionTooltips.count == 7
             dockView.onMainDotClick?()
-            let mainExpandedForMark = edgeDockExpanded && dockView.isExpanded && dockView.visibleActionButtonCount == 6
+            let mainExpandedForMark = edgeDockExpanded && dockView.isExpanded && dockView.visibleActionButtonCount == 7
             let widthBeforeMark = dockPanel.frame.width
-            dockView.onAction?(6)
+            dockView.onAction?(7)
             let addRect = dockView.addMarkRect()
             let markFocusOK = markDockExpanded
                 && dockView.markDockExpanded
@@ -5234,10 +5482,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let savedMuted = muted
         setMuted(false, announce: false)
         let unmutedOK = muted == false
-        let unmuteIconOK = edgeDockView?.actionSymbols.count == 6 && edgeDockView?.actionSymbols[2] == "speaker.wave.2.fill"
+        let unmuteIconOK = edgeDockView?.actionSymbols.count == 7 && edgeDockView?.actionSymbols[2] == "speaker.wave.2.fill"
         setMuted(true, announce: false)
         let mutedOK = muted == true
-        let muteIconOK = edgeDockView?.actionSymbols.count == 6 && edgeDockView?.actionSymbols[2] == "speaker.slash.fill"
+        let muteIconOK = edgeDockView?.actionSymbols.count == 7 && edgeDockView?.actionSymbols[2] == "speaker.slash.fill"
         selftestRecord("mute.toggle", unmutedOK && mutedOK && unmuteIconOK && muteIconOK, "off=\(unmutedOK) on=\(mutedOK) icons=\(unmuteIconOK)/\(muteIconOK)")
         muted = savedMuted
         applyMuted()
@@ -5299,15 +5547,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         updateMenuStates()
         selftestRecord("ghost.lineColor", darkLineOK && lightLineOK, "dark=\(darkLineOK) light=\(lightLineOK)")
 
+        // 零权限拟态提取：浅色背景提取深色柔和线，深色背景提取亮色柔和线
+        func mimicLum(_ r: Double, _ g: Double, _ b: Double) -> Double {
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        let extWhite = computeMimicLineRGB(from: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0))
+        let extLightBlue = computeMimicLineRGB(from: NSColor(srgbRed: 232.0 / 255.0, green: 241.0 / 255.0, blue: 250.0 / 255.0, alpha: 1.0))
+        let whiteLum = mimicLum(extWhite.r, extWhite.g, extWhite.b)
+        let lightBlueLum = mimicLum(extLightBlue.r, extLightBlue.g, extLightBlue.b)
+        let mimicLightOK = !extWhite.isDarkBg
+            && !extLightBlue.isDarkBg
+            && extWhite.bgHex == "#FFFFFF"
+            && extLightBlue.bgHex == "#E8F1FA"
+            && whiteLum < 0.35
+            && lightBlueLum < 0.35
+        selftestRecord("mimic.extractLight", mimicLightOK, "white=\(extWhite.lineHex) lum=\(String(format: "%.3f", whiteLum)) blue=\(extLightBlue.lineHex) lum=\(String(format: "%.3f", lightBlueLum))")
+
+        let extDarkGray = computeMimicLineRGB(from: NSColor(srgbRed: 30.0 / 255.0, green: 30.0 / 255.0, blue: 30.0 / 255.0, alpha: 1.0))
+        let extDarkGreen = computeMimicLineRGB(from: NSColor(srgbRed: 15.0 / 255.0, green: 42.0 / 255.0, blue: 29.0 / 255.0, alpha: 1.0))
+        let darkGrayLum = mimicLum(extDarkGray.r, extDarkGray.g, extDarkGray.b)
+        let darkGreenLum = mimicLum(extDarkGreen.r, extDarkGreen.g, extDarkGreen.b)
+        let mimicDarkOK = extDarkGray.isDarkBg
+            && extDarkGreen.isDarkBg
+            && extDarkGray.bgHex == "#1E1E1E"
+            && extDarkGreen.bgHex == "#0F2A1D"
+            && darkGrayLum > 0.60
+            && darkGreenLum > 0.60
+        selftestRecord("mimic.extractDark", mimicDarkOK, "gray=\(extDarkGray.lineHex) lum=\(String(format: "%.3f", darkGrayLum)) green=\(extDarkGreen.lineHex) lum=\(String(format: "%.3f", darkGreenLum))")
+
         // 中英文双语切换：分别切到中文 / English 验证 isEnglishUI 与 L，再还原 languageMode
         let savedLanguageMode = languageMode
         languageMode = 1
         refreshEdgeDock()
-        let zhTooltip = edgeDockView?.actionTooltips.count == 6 ? (edgeDockView?.actionTooltips[2] ?? "") : ""
+        let zhTooltip = edgeDockView?.actionTooltips.count == 7 ? (edgeDockView?.actionTooltips[2] ?? "") : ""
         let zhUI = !isEnglishUI() && L("线稿", "Sketch") == "线稿" && zhTooltip.contains("静音")
         languageMode = 2
         refreshEdgeDock()
-        let enTooltip = edgeDockView?.actionTooltips.count == 6 ? (edgeDockView?.actionTooltips[2] ?? "") : ""
+        let enTooltip = edgeDockView?.actionTooltips.count == 7 ? (edgeDockView?.actionTooltips[2] ?? "") : ""
         let enUI = isEnglishUI() && L("线稿", "Sketch") == "Sketch" && enTooltip.lowercased().contains("mute")
         languageMode = savedLanguageMode
         refreshEdgeDock()
@@ -5453,7 +5729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let ok = status == noErr || status == OSStatus(-9878) // -9878: 已被其他实例占用
             selftestRecord("hotkey.\(name)", ok, "\(status)")
         }
-        let requiredHotKeys = ["showHide", "clickThrough", "opacityDown", "opacityUp", "clipboard", "mute", "ghost", "loginMode", "playPause", "prevItem", "nextItem", "scene1", "scene2", "scene3", "scene4", "smartFocus"]
+        let requiredHotKeys = ["showHide", "clickThrough", "opacityDown", "opacityUp", "clipboard", "mute", "ghost", "loginMode", "playPause", "prevItem", "nextItem", "scene1", "scene2", "scene3", "scene4", "smartFocus", "mimicSample"]
         let recordedHotKeyNames = Set(hotKeyStatus.map { $0.name })
         let allHotKeysPresent = requiredHotKeys.allSatisfy { recordedHotKeyNames.contains($0) }
         let allHotKeysOK = hotKeyStatus.allSatisfy { $0.status == noErr || $0.status == OSStatus(-9878) }
@@ -5540,8 +5816,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             DispatchQueue.main.async {
                 let value = (result as? Bool) == true || (result as? String) == "true"
                 self?.selftestRecord("ghost.web", value, error?.localizedDescription ?? "\(result ?? "nil")")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-                    self?.takeSelftestSnapshot()
+                // 三通道 RGB 拟态滤镜注入验证：window.__stealthGhost(mode, r, scene, g, b)
+                let mimicJS = """
+                (function () {
+                  try {
+                    if (!window.__stealthGhost) return JSON.stringify({ ok: false, reason: 'missing' });
+                    var ret = window.__stealthGhost(1, 0.2, 1, 0.4, 0.8);
+                    var svg = document.getElementById('stealth-ghost-svg');
+                    var matrices = svg ? svg.querySelectorAll('feColorMatrix') : [];
+                    var last = matrices.length ? (matrices[matrices.length - 1].getAttribute('values') || '') : '';
+                    var ok = !!svg && matrices.length >= 2
+                      && last.indexOf('0.200') !== -1
+                      && last.indexOf('0.400') !== -1
+                      && last.indexOf('0.800') !== -1;
+                    window.__stealthGhost(1, 0.07, 1, 0.07, 0.07);
+                    return JSON.stringify({ ok: ok, ret: String(ret), values: last, rgb: window.__stealthGhostRgb || '' });
+                  } catch (e) {
+                    return JSON.stringify({ ok: false, reason: String(e) });
+                  }
+                })()
+                """
+                self?.webView.evaluateJavaScript(mimicJS) { [weak self] result2, error2 in
+                    DispatchQueue.main.async {
+                        var ok = false
+                        var detail = error2?.localizedDescription ?? "\(result2 ?? "nil")"
+                        if let json = result2 as? String, let data = json.data(using: .utf8),
+                           let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                            ok = (dict["ok"] as? Bool) == true || ((dict["ok"] as? NSNumber)?.boolValue ?? false)
+                            detail = "ret=\(dict["ret"] ?? "?") rgb=\(dict["rgb"] ?? "?") values=\(dict["values"] ?? "?") reason=\(dict["reason"] ?? "")"
+                        }
+                        self?.selftestRecord("mimic.svgApply", ok, detail)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                            self?.takeSelftestSnapshot()
+                        }
+                    }
                 }
             }
         }
