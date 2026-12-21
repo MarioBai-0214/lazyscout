@@ -2,14 +2,15 @@ name: Windows Build
 
 on:
   push:
+    branches:
+      - '**'
     paths:
       - 'windows/**'
       - '.github/workflows/windows-build.yml'
-    tags:
-      - 'v*'
   pull_request:
     paths:
       - 'windows/**'
+      - '.github/workflows/windows-build.yml'
   workflow_dispatch:
 
 permissions:
