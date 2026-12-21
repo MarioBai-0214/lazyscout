@@ -25,8 +25,8 @@
 [CmdletBinding()]
 param(
     [bool]$SelfContained = $true,
-    [bool]$Zip = $false,
-    [bool]$SkipTests = $false
+    [switch]$Zip,
+    [switch]$SkipTests
 )
 
 Set-StrictMode -Version Latest
