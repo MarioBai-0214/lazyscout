@@ -37,7 +37,7 @@ internal sealed class EdgeDockForm : Form
     private const int ActionCount = 7; // indexes 0..6
     private const int StarRowIndex = ActionCount + 1; // row 8 (rows: main=0, actions=1..7, star=8)
     private const int MainColumnRows = StarRowIndex + 1; // 9 rows when expanded
-    private const int DragThreshold = 3;
+    private const int DragThreshold = 8;
 
     private static readonly Color KeyColor = Color.FromArgb(1, 0, 1);
 
@@ -381,28 +381,28 @@ internal sealed class EdgeDockForm : Form
                 {
                     case 0:
                         return _state.InteractiveActive
-                            ? T("恢复穿透摸鱼（⌥T）", "Back to Click-through (⌥T)")
-                            : T("摸鱼操作：保持伪装可点击（⌥T）", "Stealth Operate: Clickable (⌥T)");
+                            ? T("恢复穿透摸鱼（Alt+T）", "Back to Click-through (Alt+T)")
+                            : T("摸鱼操作：保持伪装可点击（Alt+T）", "Stealth Operate: Clickable (Alt+T)");
                     case 1:
                         if (_state.IsNovel)
                         {
                             return _state.NovelLogStyle
-                                ? T("小说皮肤：终端日志 · 点击切换（⌥G）", "Novel Skin: Terminal Log · Click to switch (⌥G)")
-                                : T("小说皮肤：纯净文字 · 点击切换（⌥G）", "Novel Skin: Clean Text · Click to switch (⌥G)");
+                                ? T("小说皮肤：终端日志 · 点击切换（Alt+G）", "Novel Skin: Terminal Log · Click to switch (Alt+G)")
+                                : T("小说皮肤：纯净文字 · 点击切换（Alt+G）", "Novel Skin: Clean Text · Click to switch (Alt+G)");
                         }
-                        return T("换伪装：线稿 / 灰度 / 原色 / 拟态（⌥G）", "Change Disguise: Sketch / Gray / Color / Mimic (⌥G)");
+                        return T("换伪装：线稿 / 灰度 / 原色 / 拟态（Alt+G）", "Change Disguise: Sketch / Gray / Color / Mimic (Alt+G)");
                     case 2:
                         return _state.LoginMode
-                            ? T("退出登录模式（⌥⇧B）", "Exit Login Mode (⌥⇧B)")
-                            : T("登录模式：原色可点击（⌥⇧B）", "Login Mode: Full Color (⌥⇧B)");
+                            ? T("退出登录模式（Alt+Shift+B）", "Exit Login Mode (Alt+Shift+B)")
+                            : T("登录模式：原色可点击（Alt+Shift+B）", "Login Mode: Full Color (Alt+Shift+B)");
                     case 3:
-                        return _state.Muted ? T("取消静音（⌥M）", "Unmute (⌥M)") : T("静音（⌥M）", "Mute (⌥M)");
+                        return _state.Muted ? T("取消静音（Alt+M）", "Unmute (Alt+M)") : T("静音（Alt+M）", "Mute (Alt+M)");
                     case 4:
-                        return T("截取背后卡片拟态（⌥C）", "Capture Background Card (⌥C)");
+                        return T("截取背后卡片拟态（Alt+C）", "Capture Background Card (Alt+C)");
                     case 5:
                         return T("换内容：链接 / 本地视频 / 小说", "Change Content: Link / Video / Novel");
                     case 6:
-                        return T("隐藏窗口并暂停（⌥H）", "Hide & Pause (⌥H)");
+                        return T("隐藏窗口并暂停（Alt+H）", "Hide & Pause (Alt+H)");
                 }
                 return "";
             case HitKind.Star:
@@ -450,9 +450,9 @@ internal sealed class EdgeDockForm : Form
         Size est = TextRenderer.MeasureText(text, SystemFonts.StatusFont);
         int tipW = Math.Max(80, est.Width + 20);
         int cellScreenRight = PointToScreen(new Point(cell.Right, cell.Top)).X;
-        Point anchor = (cellScreenRight + tipW + 12 > work.Right)
-            ? new Point(cell.Left - tipW - 6, cell.Top)
-            : new Point(cell.Right + 4, cell.Top);
+        Point anchor = (cellScreenRight + tipW + 14 > work.Right)
+            ? new Point(cell.Left - tipW - 10, cell.Top)
+            : new Point(cell.Right + 10, cell.Top);
         _toolTip.Show(text, this, anchor, 3200);
     }
 
@@ -486,6 +486,7 @@ internal sealed class EdgeDockForm : Form
             _dragLastScreen = _pressScreen;
             _pressTarget = HitTest(e.Location);
             _dragging = false;
+            Capture = true;
         }
     }
 
@@ -532,6 +533,7 @@ internal sealed class EdgeDockForm : Form
         base.OnMouseUp(e);
         if (e.Button == MouseButtons.Left)
         {
+            Capture = false;
             bool wasDragging = _dragging;
             _dragging = false;
             _pressTarget = HitTarget.None;
@@ -688,14 +690,24 @@ internal sealed class EdgeDockForm : Form
         Rectangle cell = MainCellRect();
         float cx = cell.X + cell.Width / 2f;
         float cy = cell.Y + cell.Height / 2f;
-        float d = 10f;
-        var dot = new RectangleF(cx - d / 2f, cy - d / 2f, d, d);
         bool hovered = _hover.Kind == HitKind.Main || _dragging;
         bool interactive = _state.InteractiveActive || _state.LoginMode;
+
+        // Paint a subtle 24px opaque backing circle so TransparencyKey leaves a reliable
+        // click/drag hit target around the inner dot (a 10px-only dot lets clicks fall through).
+        float hitD = 24f;
+        var hitCircle = new RectangleF(cx - hitD / 2f, cy - hitD / 2f, hitD, hitD);
+        Color hitFill = hovered ? Color.FromArgb(46, 52, 64) : Color.FromArgb(24, 27, 34);
+        Color hitStroke = hovered ? Color.FromArgb(130, 138, 154) : Color.FromArgb(72, 78, 92);
+        using (var hb = new SolidBrush(hitFill)) g.FillEllipse(hb, hitCircle);
+        using (var hp = new Pen(hitStroke, 0.9f)) g.DrawEllipse(hp, hitCircle);
+
+        float d = 10f;
+        var dot = new RectangleF(cx - d / 2f, cy - d / 2f, d, d);
         Color fill = interactive
             ? (hovered ? MintHover : MintFill)
-            : (hovered ? Color.FromArgb(136, 140, 150) : Color.FromArgb(92, 96, 106));
-        Color stroke = Color.FromArgb(222, 226, 234);
+            : (hovered ? Color.FromArgb(152, 158, 170) : Color.FromArgb(110, 116, 128));
+        Color stroke = Color.FromArgb(228, 232, 240);
         using (var brush = new SolidBrush(fill)) g.FillEllipse(brush, dot);
         using (var pen = new Pen(stroke, hovered ? 1.2f : 0.9f)) g.DrawEllipse(pen, dot);
     }

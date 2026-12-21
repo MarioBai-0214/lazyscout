@@ -101,21 +101,21 @@ internal sealed class TrayMenuController : IDisposable
 
             // ---- visibility / operate / login
             _menu.Items.Add(Item(
-                _controller.IsOverlayVisible ? L("隐藏窗口　⌥H", "Hide Window　⌥H") : L("显示窗口　⌥H", "Show Window　⌥H"),
+                _controller.IsOverlayVisible ? L("隐藏窗口　Alt+H", "Hide Window　Alt+H") : L("显示窗口　Alt+H", "Show Window　Alt+H"),
                 _controller.ToggleVisibility));
 
             _menu.Items.Add(Item(
                 (!state.ClickThrough && !state.LoginMode)
-                    ? L("恢复穿透摸鱼（⌥T）", "Back to Click-through (⌥T)")
-                    : L("摸鱼操作：保持伪装可点击（⌥T）", "Stealth Operate: Clickable (⌥T)"),
+                    ? L("恢复穿透摸鱼（Alt+T）", "Back to Click-through (Alt+T)")
+                    : L("摸鱼操作：保持伪装可点击（Alt+T）", "Stealth Operate: Clickable (Alt+T)"),
                 _controller.ToggleClickThrough,
                 showCheck: true,
                 isChecked: !state.ClickThrough && !state.LoginMode));
 
             _menu.Items.Add(Item(
                 state.LoginMode
-                    ? L("退出登录模式（⌥⇧B）", "Exit Login Mode (⌥⇧B)")
-                    : L("登录模式：原色可点击（⌥⇧B）", "Login Mode: Full Color (⌥⇧B)"),
+                    ? L("退出登录模式（Alt+Shift+B）", "Exit Login Mode (Alt+Shift+B)")
+                    : L("登录模式：原色可点击（Alt+Shift+B）", "Login Mode: Full Color (Alt+Shift+B)"),
                 _controller.ToggleLoginMode,
                 showCheck: true,
                 isChecked: state.LoginMode));
@@ -125,15 +125,15 @@ internal sealed class TrayMenuController : IDisposable
             // ---- scene mode submenu
             var sceneRoot = new ToolStripMenuItem(L("场景模式", "Scene Mode"));
             var sceneMenu = new ToolStripMenuItem[4];
-            sceneMenu[0] = Item(L("短视频模式　⌥1", "Short Video Mode　⌥1"), () => _controller.SetSceneMode(SceneMode.ShortVideo), true, state.Scene == SceneMode.ShortVideo);
-            sceneMenu[1] = Item(L("视频模式　⌥2", "Video Mode　⌥2"), () => _controller.SetSceneMode(SceneMode.Video), true, state.Scene == SceneMode.Video);
-            sceneMenu[2] = Item(L("小说模式　⌥3", "Novel Mode　⌥3"), () => _controller.SetSceneMode(SceneMode.Novel), true, state.Scene == SceneMode.Novel);
-            sceneMenu[3] = Item(L("新闻模式　⌥4", "News Mode　⌥4"), () => _controller.SetSceneMode(SceneMode.News), true, state.Scene == SceneMode.News);
+            sceneMenu[0] = Item(L("短视频模式　Alt+1", "Short Video Mode　Alt+1"), () => _controller.SetSceneMode(SceneMode.ShortVideo), true, state.Scene == SceneMode.ShortVideo);
+            sceneMenu[1] = Item(L("视频模式　Alt+2", "Video Mode　Alt+2"), () => _controller.SetSceneMode(SceneMode.Video), true, state.Scene == SceneMode.Video);
+            sceneMenu[2] = Item(L("小说模式　Alt+3", "Novel Mode　Alt+3"), () => _controller.SetSceneMode(SceneMode.Novel), true, state.Scene == SceneMode.Novel);
+            sceneMenu[3] = Item(L("新闻模式　Alt+4", "News Mode　Alt+4"), () => _controller.SetSceneMode(SceneMode.News), true, state.Scene == SceneMode.News);
             sceneRoot.DropDownItems.AddRange(sceneMenu);
             _menu.Items.Add(sceneRoot);
 
             // ---- display mode submenu
-            var displayRoot = new ToolStripMenuItem(L("显示模式（⌥G 切换）", "Display Mode (⌥G to cycle)"));
+            var displayRoot = new ToolStripMenuItem(L("显示模式（Alt+G 切换）", "Display Mode (Alt+G to cycle)"));
             displayRoot.DropDownItems.Add(Item(L("原色", "Original Color"), () => _controller.SetDisplayMode(DisplayMode.Original), true, state.Display == DisplayMode.Original));
             displayRoot.DropDownItems.Add(Item(L("灰度隐身", "Gray Stealth"), () => _controller.SetDisplayMode(DisplayMode.Gray), true, state.Display == DisplayMode.Gray));
             displayRoot.DropDownItems.Add(Item(L("线稿", "Sketch"), () => _controller.SetDisplayMode(DisplayMode.Sketch), true, state.Display == DisplayMode.Sketch));
@@ -151,7 +151,7 @@ internal sealed class TrayMenuController : IDisposable
 
             // ---- card mimicry
             _menu.Items.Add(Item(
-                L("截取背后卡片拟态（⌥C）", "Capture Background Card (⌥C)"),
+                L("截取背后卡片拟态（Alt+C）", "Capture Background Card (Alt+C)"),
                 _controller.TriggerCardMimicCapture));
             _menu.Items.Add(Item(
                 L("单点吸管拟态（0 截图）", "Eyedropper Mimic (0 Screenshot)"),
@@ -161,7 +161,7 @@ internal sealed class TrayMenuController : IDisposable
 
             // ---- focus / aspect / dock side / sound
             _menu.Items.Add(Item(
-                L("智能聚焦（提取视频/正文）　⌥F", "Smart Focus (Extract Video/Article)　⌥F"),
+                L("智能聚焦（提取视频/正文）　Alt+F", "Smart Focus (Extract Video/Article)　Alt+F"),
                 _controller.ToggleSmartFocus,
                 true,
                 state.SmartFocus));
@@ -178,14 +178,14 @@ internal sealed class TrayMenuController : IDisposable
             _menu.Items.Add(edgeRoot);
 
             _menu.Items.Add(Item(
-                state.Muted ? L("静音（⌥M）", "Muted (⌥M)") : L("有声音（⌥M）", "Sound On (⌥M)"),
+                state.Muted ? L("静音（Alt+M）", "Muted (Alt+M)") : L("有声音（Alt+M）", "Sound On (Alt+M)"),
                 _controller.ToggleMute,
                 true,
                 state.Muted));
 
-            _menu.Items.Add(Item(L("播放/暂停　⌥Space", "Play/Pause　⌥Space"), _controller.TogglePlayPause));
-            _menu.Items.Add(Item(L("下一条 / 快进 10s　⌥↓", "Next / Forward 10s　⌥↓"), () => _controller.StepMedia(true)));
-            _menu.Items.Add(Item(L("上一条 / 快退 10s　⌥↑", "Prev / Rewind 10s　⌥↑"), () => _controller.StepMedia(false)));
+            _menu.Items.Add(Item(L("播放/暂停　Alt+Space", "Play/Pause　Alt+Space"), _controller.TogglePlayPause));
+            _menu.Items.Add(Item(L("下一条 / 快进 10s　Alt+Down", "Next / Forward 10s　Alt+Down"), () => _controller.StepMedia(true)));
+            _menu.Items.Add(Item(L("上一条 / 快退 10s　Alt+Up", "Prev / Rewind 10s　Alt+Up"), () => _controller.StepMedia(false)));
 
             _menu.Items.Add(new ToolStripSeparator());
 
@@ -202,14 +202,14 @@ internal sealed class TrayMenuController : IDisposable
                     currentPercent == captured));
             }
             _menu.Items.Add(opacityRoot);
-            _menu.Items.Add(Item(L("更不透明　⌥=", "More Opaque　⌥="), () => _controller.AdjustOpacity(0.05)));
-            _menu.Items.Add(Item(L("更透明　⌥-", "More Transparent　⌥-"), () => _controller.AdjustOpacity(-0.05)));
+            _menu.Items.Add(Item(L("更不透明　Alt+=", "More Opaque　Alt+="), () => _controller.AdjustOpacity(0.05)));
+            _menu.Items.Add(Item(L("更透明　Alt+-", "More Transparent　Alt+-"), () => _controller.AdjustOpacity(-0.05)));
 
             _menu.Items.Add(new ToolStripSeparator());
 
             // ---- content sources
             _menu.Items.Add(Item(L("打开链接…", "Open Link…"), _controller.OpenUrlPrompt));
-            _menu.Items.Add(Item(L("打开剪贴板里的链接　⌥L", "Open Link from Clipboard　⌥L"), _controller.LoadClipboard));
+            _menu.Items.Add(Item(L("打开剪贴板里的链接　Alt+L", "Open Link from Clipboard　Alt+L"), _controller.LoadClipboard));
             _menu.Items.Add(Item(L("打开本地视频…", "Open Local Video…"), _controller.OpenLocalVideoDialog));
             _menu.Items.Add(Item(L("打开本地小说 (.txt / .md)…", "Open Local Novel (.txt / .md)…"), _controller.OpenLocalNovelDialog));
 
