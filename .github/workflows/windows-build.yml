@@ -1,0 +1,97 @@
+name: Windows Build
+
+on:
+  push:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-build.yml'
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - 'windows/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore
+        run: dotnet restore windows/LazyScout.Windows.sln
+
+      - name: Test Core
+        run: dotnet test windows/tests/LazyScout.Core.Tests/LazyScout.Core.Tests.csproj -c Release --no-restore --verbosity normal
+
+      - name: Build Windows app
+        run: dotnet build windows/src/LazyScout.Win/LazyScout.Win.csproj -c Release --no-restore
+
+      - name: Package (self-contained + zip + checksum)
+        run: ./windows/build_win.ps1 -SelfContained -Zip -SkipTests
+
+      - name: Smoke test (--selftest)
+        run: |
+          $dir = 'windows/dist/LazyScout-win-x64'
+          if (-not (Test-Path $dir)) {
+            throw "Publish directory not found: $dir"
+          }
+          $resolvedDir = (Resolve-Path $dir).Path
+          $exe = $null
+          foreach ($name in @('LazyScout.exe', 'LazyScout.Win.exe')) {
+            $candidate = Join-Path $resolvedDir $name
+            if (Test-Path $candidate) {
+              $exe = $candidate
+              break
+            }
+          }
+          if (-not $exe) {
+            throw "No LazyScout executable found in $resolvedDir (expected LazyScout.exe or LazyScout.Win.exe)"
+          }
+
+          Write-Host "Running $exe --selftest"
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = $exe
+          $psi.Arguments = '--selftest'
+          $psi.WorkingDirectory = $resolvedDir
+          $psi.UseShellExecute = $false
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          if (-not $proc.WaitForExit(120000)) {
+            try { $proc.Kill() } catch {}
+            throw 'LazyScout --selftest timed out after 120 seconds'
+          }
+          $exitCode = $proc.ExitCode
+          if ($exitCode -ne 0) {
+            throw "LazyScout --selftest failed with exit code $exitCode"
+          }
+          Write-Host 'LazyScout --selftest passed.'
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LazyScout-windows-x64
+          path: |
+            windows/dist/*.zip
+            windows/dist/*.sha256
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            windows/dist/*.zip
+            windows/dist/*.sha256
