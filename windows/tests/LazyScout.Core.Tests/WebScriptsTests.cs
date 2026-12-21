@@ -248,7 +248,7 @@ public class WebScriptsTests
         Assert.Equal(raw, parsed);
 
         string injected = WebScripts.JsonLiteral("x\");alert(1);//");
-        Assert.DoesNotContain("\");alert(1)", injected);
+        Assert.Equal("\"x\\\");alert(1);//\"", injected);
         Assert.Equal("x\");alert(1);//", JsonSerializer.Deserialize<string>(injected));
     }
 

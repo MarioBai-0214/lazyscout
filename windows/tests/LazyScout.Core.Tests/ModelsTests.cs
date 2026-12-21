@@ -113,7 +113,7 @@ public class ModelsTests
         Assert.Equal(AppConstants.MaxSavedMarks, state.SavedMarks.Count);
         Assert.Equal("https://site19.example", state.SavedMarks[0].Target);
         Assert.Equal("https://site8.example", state.SavedMarks[11].Target);
-        Assert.False(state.SavedMarks.Any(m => m.Target == "https://site7.example"));
+        Assert.DoesNotContain(state.SavedMarks, m => m.Target == "https://site7.example");
 
         var visible = state.VisibleMarks();
         Assert.Equal(AppConstants.EdgeDockMaxVisibleMarks, visible.Count);

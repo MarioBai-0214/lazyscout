@@ -124,7 +124,7 @@ public class MimicColorTests
         Assert.Equal("#00FF00", MimicColor.ToHex(0.0, 1.0, 0.0));
         Assert.Equal("#0000FF", MimicColor.ToHex(0.0, 0.0, 1.0));
         Assert.Equal("#000000", MimicColor.ToHex(0.0, 0.0, 0.0));
-        Assert.Equal("#FFFFFF", MimicColor.ToHex(2.0, -1.0, 1.5));
+        Assert.Equal("#FF00FF", MimicColor.ToHex(2.0, -1.0, 1.5));
         Assert.Equal("#808080", MimicColor.ToHex(0.5, 0.5, 0.5));
         Assert.Equal("#2E2E2E", MimicColor.ToHex(0.18, 0.18, 0.18));
         Assert.Equal("#0A141E", MimicColor.ToHex(10 / 255.0, 20 / 255.0, 30 / 255.0));
