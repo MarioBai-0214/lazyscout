@@ -14,7 +14,8 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white" alt="macOS 14+">
-  <img src="https://img.shields.io/badge/Pure%20Swift-AppKit-F05138?logo=swift&logoColor=white" alt="Pure Swift / AppKit">
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20(Beta)-0078D6?logo=windows&logoColor=white" alt="Windows 10/11 (Beta)">
+  <img src="https://img.shields.io/badge/Swift%20%2B%20.NET%208-Native-F05138" alt="Swift + .NET 8 Native">
   <img src="https://img.shields.io/badge/Zero-Dependencies-2EA44F" alt="Zero Dependencies">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639" alt="MIT License"></a>
   <a href="../../releases/tag/v0.5.2"><img src="https://img.shields.io/badge/version-v0.5.2-4C6EF5" alt="v0.5.2"></a>
@@ -25,7 +26,9 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.5.2"><strong>Download macOS App</strong></a> ·
+  <a href="../../releases/tag/v0.5.2"><strong>Download macOS</strong></a> ·
+  <a href="../../releases/tag/v0.5.2"><strong>Download Windows (Beta)</strong></a> ·
+  <a href="./windows/README_WINDOWS.md">Windows Guide</a> ·
   <a href="#whats-new-in-v051">What's New</a> ·
   <a href="#why-lazyscout">Why LazyScout</a> ·
   <a href="#scene-modes">Scene Modes</a> ·
@@ -78,6 +81,14 @@ A transparent video window is easy. A window that **disappears into your spreads
    ```
 
 That's it — launch it, drag the faint edge dot wherever you like, copy any link and press `⌥L`, and keep working. LazyScout is ad-hoc signed because we didn't pay Apple's $99/year developer fee, so Gatekeeper needs that one command; the full source is public if you'd rather build it yourself.
+
+### Windows 10/11 (Beta)
+
+1. Grab **`LazyScout-0.5.2-win-x64.zip`** from the [v0.5.2 Release](../../releases/tag/v0.5.2).
+2. Unzip and run **`LazyScout.exe`** (self-contained .NET 8 WinForms + WebView2 build; no .NET runtime install needed).
+3. On unsigned first launch, click **More info → Run anyway** if SmartScreen prompts. See [windows/README_WINDOWS.md](./windows/README_WINDOWS.md) for shortcuts, WebView2 note, and build instructions (`.\windows\build_win.ps1 -Zip`).
+
+> Note: the Windows port builds cleanly on `windows-latest` CI with **58/58 unit tests** and **`--selftest`** passing; real-desktop feedback (transparent click-through, live stream alignment, Alt hotkey conflicts) is very welcome in Issues.
 
 ### Build from Source
 

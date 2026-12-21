@@ -14,7 +14,8 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white" alt="macOS 14+">
-  <img src="https://img.shields.io/badge/Pure%20Swift-AppKit-F05138?logo=swift&logoColor=white" alt="Pure Swift / AppKit">
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20(Beta)-0078D6?logo=windows&logoColor=white" alt="Windows 10/11 (Beta)">
+  <img src="https://img.shields.io/badge/Swift%20%2B%20.NET%208-Native-F05138" alt="Swift + .NET 8 Native">
   <img src="https://img.shields.io/badge/Zero-Dependencies-2EA44F" alt="Zero Dependencies">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-3DA639" alt="MIT License"></a>
   <a href="../../releases/tag/v0.5.2"><img src="https://img.shields.io/badge/version-v0.5.2-4C6EF5" alt="v0.5.2"></a>
@@ -25,7 +26,9 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/tag/v0.5.2"><strong>下载 macOS 应用</strong></a> ·
+  <a href="../../releases/tag/v0.5.2"><strong>下载 macOS 版</strong></a> ·
+  <a href="../../releases/tag/v0.5.2"><strong>下载 Windows 版（Beta）</strong></a> ·
+  <a href="./windows/README_WINDOWS.md">Windows 说明</a> ·
   <a href="#v051-新变化">v0.5.1 新变化</a> ·
   <a href="#为什么是-lazyscout">为什么是 LazyScout</a> ·
   <a href="#场景模式">场景模式</a> ·
@@ -78,6 +81,14 @@ v0.5.1 带来**背景卡片空间拟态（Background Card Spatial Mimicry · `�
    ```
 
 就这一步。启动后把边缘小圆点拖到顺手的位置，复制链接按 `⌥L` 直接加载，接着干活。开源版使用 ad-hoc 签名、没交苹果开发者年费，所以需要手动放行一次；源码完全公开，想自己编译也随时可以。
+
+### Windows 10/11（Beta）
+
+1. 到 [v0.5.2 Release](../../releases/tag/v0.5.2) 下载 **`LazyScout-0.5.2-win-x64.zip`**。
+2. 解压后直接双击 **`LazyScout.exe`**（自包含 .NET 8 WinForms + WebView2 构建，无需另装 .NET 运行时）。
+3. 首次打开若 SmartScreen 弹窗，点 **更多信息 → 仍要运行**。完整说明、快捷键对照与本地构建脚本（`.\windows\build_win.ps1 -Zip`）见 [windows/README_WINDOWS.md](./windows/README_WINDOWS.md)。
+
+> 说明：Windows 版已在 `windows-latest` CI 完成 **0 错误编译、58/58 单测与 `--selftest` 冒烟验证**，欢迎在 Issue 反馈真实 Windows 桌面下的穿透、直播线稿对齐和 `Alt+` 热键体验。
 
 ### 源码构建
 
