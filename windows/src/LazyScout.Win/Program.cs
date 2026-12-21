@@ -405,7 +405,7 @@ internal static class Program
             overlay.ApplyClickThrough(false, true);
             if (!overlay.LoginMode) return false;
             overlay.ApplyOpacityLevel(AppConstants.DefaultOpacity);
-            if (Math.Abs(overlay.Opacity - AppConstants.DefaultOpacity) > 1e-6) return false;
+            if (Math.Abs(overlay.OpacityLevel - AppConstants.DefaultOpacity) > 1e-6) return false;
             using var host = new Panel();
             overlay.AttachContent(host);
             if (host.Dock != DockStyle.Fill) return false;
