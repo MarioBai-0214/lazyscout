@@ -264,6 +264,7 @@ internal sealed class TrayMenuController : IDisposable
 
             _menu.Items.Add(Item(L("恢复默认窗口大小", "Reset Window Size"), _controller.ResetWindowFrame));
             _menu.Items.Add(Item(L("回到首页", "Back to Home"), _controller.GoHome));
+            _menu.Items.Add(Item(L("打开诊断日志", "Open Diagnostic Log"), _controller.OpenDiagnosticLog));
 
             _menu.Items.Add(new ToolStripSeparator());
 

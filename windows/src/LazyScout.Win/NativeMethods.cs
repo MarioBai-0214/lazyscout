@@ -31,6 +31,7 @@ internal static class NativeMethods
     // Window messages (WM_*)
     internal const int WM_HOTKEY = 0x0312;
     internal const int WM_NCHITTEST = 0x0084;
+    internal const int WM_MOUSEACTIVATE = 0x0021;
     internal const int WM_NCLBUTTONDOWN = 0x00A1;
     internal const int WM_MOUSEMOVE = 0x0200;
     internal const int WM_LBUTTONDOWN = 0x0201;
@@ -42,9 +43,13 @@ internal static class NativeMethods
     internal const int WM_DPICHANGED = 0x02E0;
     internal const int WM_APP = 0x8000;
 
-    // Hit test results
+    // Hit test / activation results
     internal const int HTTRANSPARENT = -1;
     internal const int HTCAPTION = 2;
+    internal const int MA_NOACTIVATE = 3;
+
+    // Special HWND z-order targets
+    internal static readonly IntPtr HWND_TOPMOST = new(-1);
 
     // SetWindowPos flags (SWP_*)
     internal const int SWP_NOSIZE = 0x0001;
@@ -177,6 +182,14 @@ internal static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
     [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr SendMessageCore(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);

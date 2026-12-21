@@ -25,9 +25,6 @@ internal static class WindowShellInterop
     public const int WsExNoActivate = NativeMethods.WS_EX_NOACTIVATE;
     public const int LwaAlpha = 0x00000002;
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
-
     public static int GetExStyle(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return 0;
@@ -59,11 +56,31 @@ internal static class WindowShellInterop
         if (hwnd == IntPtr.Zero) return;
         try
         {
-            SetLayeredWindowAttributes(hwnd, 0, alpha, LwaAlpha);
+            NativeMethods.SetLayeredWindowAttributes(hwnd, 0, alpha, LwaAlpha);
         }
         catch
         {
             // Ignore interop failures.
+        }
+    }
+
+    public static void RaiseTopMostNoActivate(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        try
+        {
+            NativeMethods.SetWindowPos(
+                hwnd,
+                NativeMethods.HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
+        catch
+        {
+            // Best-effort z-order nudge.
         }
     }
 
@@ -72,18 +89,16 @@ internal static class WindowShellInterop
         if (hwnd == IntPtr.Zero) return;
         try
         {
-            if (hideFromCapture)
+            uint affinity = hideFromCapture ? NativeMethods.WDA_EXCLUDEFROMCAPTURE : NativeMethods.WDA_NONE;
+            bool ok = NativeMethods.SetWindowDisplayAffinity(hwnd, affinity);
+            if (!ok)
             {
-                NativeMethods.SetWindowDisplayAffinity(hwnd, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
-            }
-            else
-            {
-                NativeMethods.SetWindowDisplayAffinity(hwnd, NativeMethods.WDA_NONE);
+                DiagLog.Warn($"SetWindowDisplayAffinity({affinity}) failed win32={Marshal.GetLastWin32Error()}");
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Older Windows builds may not support WDA_EXCLUDEFROMCAPTURE; stay silent.
+            DiagLog.Error("SetWindowDisplayAffinity exception", ex);
         }
     }
 }
@@ -135,7 +150,7 @@ internal sealed class OverlayForm : Form
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
-        BackColor = Color.FromArgb(13, 15, 20);
+        BackColor = Color.FromArgb(14, 16, 21);
         DoubleBuffered = true;
         MinimumSize = new Size(220, 180);
         KeyPreview = true;
@@ -157,12 +172,12 @@ internal sealed class OverlayForm : Form
         get
         {
             CreateParams cp = base.CreateParams;
-            cp.ExStyle |= WindowShellInterop.WsExToolWindow;
+            // Keep WS_EX_LAYERED permanently set so toggling click-through never recreates
+            // or blanks the WebView2 DirectComposition surface.
+            cp.ExStyle |= WindowShellInterop.WsExToolWindow | WindowShellInterop.WsExLayered;
             if (_clickThrough && !_loginMode)
             {
-                cp.ExStyle |= WindowShellInterop.WsExLayered
-                    | WindowShellInterop.WsExTransparent
-                    | WindowShellInterop.WsExNoActivate;
+                cp.ExStyle |= WindowShellInterop.WsExTransparent | WindowShellInterop.WsExNoActivate;
             }
             return cp;
         }
@@ -173,15 +188,8 @@ internal sealed class OverlayForm : Form
         base.OnHandleCreated(e);
         Padding = IsInteractive ? new Padding(ResizeGrip) : new Padding(0);
         WindowShellInterop.ApplyCaptureProtection(Handle, _hideFromCapture);
-        try
-        {
-            Opacity = _opacityLevel;
-        }
-        catch
-        {
-            // Ignore invalid transient opacity values.
-        }
         ApplyExStyle();
+        DiagLog.Info($"OverlayForm handle created bounds={Bounds} dpi={DeviceDpi} exStyle=0x{WindowShellInterop.GetExStyle(Handle):X}");
     }
 
     protected override void OnMove(EventArgs e)
@@ -254,22 +262,23 @@ internal sealed class OverlayForm : Form
         }
     }
 
-    /// <summary>Applies window opacity cleanly (0.15..1.0) and keeps layered attributes in sync.</summary>
+    /// <summary>Applies window opacity cleanly (0.15..1.0) via SetLayeredWindowAttributes.</summary>
     public void ApplyOpacityLevel(double opacity)
     {
         _opacityLevel = Math.Clamp(opacity, AppConstants.MinOpacity, AppConstants.MaxOpacity);
-        try
-        {
-            Opacity = _opacityLevel;
-        }
-        catch
-        {
-            // Ignore transient invalid values.
-        }
         if (IsHandleCreated)
         {
             ApplyExStyle();
             Invalidate();
+        }
+    }
+
+    /// <summary>Raises this top-level overlay above normal windows without activating it.</summary>
+    public void RaiseTopMostNoActivate()
+    {
+        if (IsHandleCreated)
+        {
+            WindowShellInterop.RaiseTopMostNoActivate(Handle);
         }
     }
 
@@ -278,26 +287,20 @@ internal sealed class OverlayForm : Form
         if (!IsHandleCreated) return;
         int previousStyle = WindowShellInterop.GetExStyle(Handle);
         int style = previousStyle;
-        style |= WindowShellInterop.WsExToolWindow;
+        // Always keep WS_EX_LAYERED on the top-level window so WebView2's child surface
+        // never gets blanked by layered-bit toggles. Never apply WS_EX_TRANSPARENT or
+        // WS_EX_NOACTIVATE to child HWNDs (Panel / WebView2) — Win32 propagates click-through
+        // from the top-level window automatically and child flags break DirectComposition paint.
+        style |= WindowShellInterop.WsExToolWindow | WindowShellInterop.WsExLayered;
 
         bool clickThrough = _clickThrough && !_loginMode;
         if (clickThrough)
         {
-            style |= WindowShellInterop.WsExLayered
-                | WindowShellInterop.WsExTransparent
-                | WindowShellInterop.WsExNoActivate;
+            style |= WindowShellInterop.WsExTransparent | WindowShellInterop.WsExNoActivate;
         }
         else
         {
             style &= ~(WindowShellInterop.WsExTransparent | WindowShellInterop.WsExNoActivate);
-            if (_opacityLevel < 0.999)
-            {
-                style |= WindowShellInterop.WsExLayered;
-            }
-            else
-            {
-                style &= ~WindowShellInterop.WsExLayered;
-            }
         }
 
         if (style != previousStyle)
@@ -324,57 +327,17 @@ internal sealed class OverlayForm : Form
             }
         }
 
-        if ((style & WindowShellInterop.WsExLayered) != 0)
-        {
-            byte alpha = (byte)Math.Clamp((int)Math.Round(_opacityLevel * 255.0), 0, 255);
-            WindowShellInterop.SetLayeredAlpha(Handle, alpha);
-        }
-
-        ApplyChildExStyle(clickThrough);
+        byte alpha = (byte)Math.Clamp((int)Math.Round(_opacityLevel * 255.0), 0, 255);
+        WindowShellInterop.SetLayeredAlpha(Handle, alpha);
     }
 
-    /// <summary>Re-applies interaction styles to the overlay and any already-created child handles.</summary>
+    /// <summary>Re-applies interaction styles to the top-level overlay window.</summary>
     public void RefreshInteractionStyles()
     {
         if (IsHandleCreated)
         {
             ApplyExStyle();
         }
-    }
-
-    private void ApplyChildExStyle(bool clickThrough)
-    {
-        foreach (Control child in Controls)
-        {
-            ApplyChildExStyleRecursive(child, clickThrough);
-        }
-    }
-
-    private static void ApplyChildExStyleRecursive(Control child, bool clickThrough)
-    {
-        if (child == null) return;
-        if (child.IsHandleCreated)
-        {
-            ApplyChildHandleExStyle(child.Handle, clickThrough);
-        }
-        foreach (Control grandChild in child.Controls)
-        {
-            ApplyChildExStyleRecursive(grandChild, clickThrough);
-        }
-    }
-
-    private static void ApplyChildHandleExStyle(IntPtr hwnd, bool clickThrough)
-    {
-        int childStyle = WindowShellInterop.GetExStyle(hwnd);
-        if (clickThrough)
-        {
-            childStyle |= WindowShellInterop.WsExTransparent | WindowShellInterop.WsExNoActivate;
-        }
-        else
-        {
-            childStyle &= ~(WindowShellInterop.WsExTransparent | WindowShellInterop.WsExNoActivate);
-        }
-        WindowShellInterop.SetExStyle(hwnd, childStyle);
     }
 
     protected override void WndProc(ref Message m)

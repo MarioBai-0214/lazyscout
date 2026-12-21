@@ -144,11 +144,14 @@ internal sealed class MainController : IDisposable
 
         _overlay.Show();
         _visible = true;
+        _overlay.RaiseTopMostNoActivate();
 
         SyncDockState();
         _dock.Show();
         SyncDockState();
-        _dock.BringToFront();
+        _dock.RaiseTopMostNoActivate();
+
+        DiagLog.Info($"MainController.Start version={AppConstants.Version} assets={_sharedAssetsDir} scene={_state.Scene} bounds={_overlay.Bounds} display={_state.Display} opacity={_state.Opacity:0.00}");
 
         try
         {
@@ -246,11 +249,15 @@ internal sealed class MainController : IDisposable
         if (_disposed) return;
         if (!ok)
         {
+            DiagLog.Error($"OnWebInitialized failed: {error}");
             Flash(L("WebView2 初始化失败，请安装 WebView2 Runtime：", "WebView2 init failed — install WebView2 Runtime: ") + error);
             return;
         }
+        DiagLog.Info("OnWebInitialized ok");
         _webReady = true;
+        _overlay.PerformLayout();
         _overlay.RefreshInteractionStyles();
+        _dock.RaiseTopMostNoActivate();
         if (_webReady)
         {
             try
@@ -679,6 +686,14 @@ internal sealed class MainController : IDisposable
         menu.Items.Add(new ToolStripMenuItem(L("打开本地视频…", "Open Local Video…"), null, (_, _) => OpenLocalVideoDialog()));
         menu.Items.Add(new ToolStripMenuItem(L("打开本地小说 (.txt / .md)…", "Open Local Novel (.txt / .md)…"), null, (_, _) => OpenLocalNovelDialog()));
         _contentMenu = menu;
+        try
+        {
+            NativeMethods.SetForegroundWindow(_dock.IsHandleCreated ? _dock.Handle : _overlay.Handle);
+        }
+        catch
+        {
+            // Best effort.
+        }
         menu.Show(screenPoint);
     }
 
@@ -724,21 +739,23 @@ internal sealed class MainController : IDisposable
         {
             _overlay.Show();
             _visible = true;
+            _overlay.RaiseTopMostNoActivate();
             SyncDockState();
             _dock.Show();
             SyncDockState();
-            _dock.BringToFront();
+            _dock.RaiseTopMostNoActivate();
         }
         else
         {
             if (!_overlay.Visible) _overlay.Show();
+            _overlay.RaiseTopMostNoActivate();
             if (!_dock.Visible)
             {
                 SyncDockState();
                 _dock.Show();
                 SyncDockState();
             }
-            _dock.BringToFront();
+            _dock.RaiseTopMostNoActivate();
         }
         if (!_state.ClickThrough || _state.LoginMode)
         {
@@ -787,7 +804,7 @@ internal sealed class MainController : IDisposable
             _dock.Show();
             SyncDockState();
         }
-        _dock.BringToFront();
+        _dock.RaiseTopMostNoActivate();
     }
 
     private void PauseMedia()
@@ -2416,7 +2433,13 @@ internal sealed class MainController : IDisposable
     private void OnNavigationFailed(string error)
     {
         if (_disposed) return;
+        DiagLog.Warn($"OnNavigationFailed: {error}");
         Flash(L("加载失败：", "Load failed: ") + (error ?? ""));
+    }
+
+    public void OpenDiagnosticLog()
+    {
+        DiagLog.OpenInExplorerOrEditor();
     }
 
     private void ScheduleWebReapply()

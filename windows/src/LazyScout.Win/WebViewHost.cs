@@ -143,13 +143,16 @@ internal sealed class WebViewHost : IDisposable
         {
             Dock = DockStyle.Fill
         };
+        // Use an opaque theme-matched background inside a WS_EX_LAYERED WinForms parent.
+        // Setting Color.Transparent here triggers blank DirectComposition surfaces on many
+        // Windows 10/11 drivers when combined with WS_EX_LAYERED / WDA_EXCLUDEFROMCAPTURE.
         try
         {
-            _webView.DefaultBackgroundColor = Color.Transparent;
+            _webView.DefaultBackgroundColor = Color.FromArgb(255, 14, 16, 21);
         }
         catch
         {
-            // Older runtime without transparent background support: keep the default.
+            // Keep runtime default if unsupported.
         }
 
         _fallback = BuildFallbackPanel();
@@ -228,12 +231,14 @@ internal sealed class WebViewHost : IDisposable
 
             CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(null, userDataFolder);
             _environment = environment;
+            DiagLog.Info($"WebView2 env ready browser={environment.BrowserVersionString} assets={sharedAssetsDir}");
 
             await _webView.EnsureCoreWebView2Async(environment);
 
             CoreWebView2? core = _webView.CoreWebView2;
             if (core == null)
             {
+                DiagLog.Error("WebView2 EnsureCoreWebView2Async returned null CoreWebView2");
                 ShowFallback("WebView2 initialization did not return a CoreWebView2 instance.");
                 return false;
             }
@@ -241,11 +246,11 @@ internal sealed class WebViewHost : IDisposable
 
             try
             {
-                _webView.DefaultBackgroundColor = Color.Transparent;
+                _webView.DefaultBackgroundColor = Color.FromArgb(255, 14, 16, 21);
             }
             catch
             {
-                // Keep default background if transparent background is unsupported.
+                // Keep default background if unsupported.
             }
 
             try
@@ -289,16 +294,21 @@ internal sealed class WebViewHost : IDisposable
 
             _fallback.Visible = false;
             _webView.Visible = true;
+            _webView.Bounds = _root.ClientRectangle;
+            _root.PerformLayout();
             IsReady = true;
+            DiagLog.Info($"WebView2 initialized bounds={_webView.Bounds} root={_root.ClientRectangle}");
             return true;
         }
         catch (WebView2RuntimeNotFoundException ex)
         {
+            DiagLog.Error("WebView2RuntimeNotFoundException", ex);
             ShowFallback(BuildRuntimeMissingMessage(ex.Message));
             return false;
         }
         catch (Exception ex)
         {
+            DiagLog.Error("WebView2 initialization failed", ex);
             ShowFallback(BuildRuntimeMissingMessage(ex.Message));
             return false;
         }
@@ -752,6 +762,7 @@ internal sealed class WebViewHost : IDisposable
 
             if (!e.IsSuccess)
             {
+                DiagLog.Warn($"NavigationCompleted failed url={CurrentUrl} status={e.WebErrorStatus}");
                 if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)
                 {
                     return;
@@ -759,6 +770,7 @@ internal sealed class WebViewHost : IDisposable
                 RaiseNavigationFailed("Navigation failed: " + e.WebErrorStatus);
                 return;
             }
+            DiagLog.Info($"NavigationCompleted ok url={CurrentUrl} title={CurrentTitle}");
 
             string url = CurrentUrl;
 
@@ -828,6 +840,7 @@ internal sealed class WebViewHost : IDisposable
             if (!string.IsNullOrEmpty(uri))
             {
                 CurrentUrl = uri;
+                DiagLog.Info($"NavigationStarting url={uri}");
             }
         }
         catch
@@ -1211,6 +1224,7 @@ internal sealed class WebViewHost : IDisposable
 
     private void ShowFallback(string detail)
     {
+        DiagLog.Warn($"Showing WebView2 fallback panel: {detail}");
         IsReady = false;
         void Apply()
         {

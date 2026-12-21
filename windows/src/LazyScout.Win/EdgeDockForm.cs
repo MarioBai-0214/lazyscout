@@ -152,6 +152,24 @@ internal sealed class EdgeDockForm : Form
         ApplyDisplayAffinity();
     }
 
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == NativeMethods.WM_MOUSEACTIVATE)
+        {
+            m.Result = (IntPtr)NativeMethods.MA_NOACTIVATE;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    public void RaiseTopMostNoActivate()
+    {
+        if (IsHandleCreated)
+        {
+            WindowShellInterop.RaiseTopMostNoActivate(Handle);
+        }
+    }
+
     public void ApplyProtection(bool hideFromCapture)
     {
         _hideFromCapture = hideFromCapture;
@@ -419,15 +437,22 @@ internal sealed class EdgeDockForm : Form
             _toolTip.Hide(this);
             return;
         }
-        Point anchor = _hover.Kind switch
+        Rectangle cell = _hover.Kind switch
         {
-            HitKind.Main => new Point(MainCellRect().Right, MainCellRect().Top),
-            HitKind.Action => new Point(ActionCellRect(_hover.Index).Right, ActionCellRect(_hover.Index).Top),
-            HitKind.Star => new Point(StarCellRect().Right, StarCellRect().Top),
-            HitKind.AddMark => new Point(AddMarkCellRect().Right, AddMarkCellRect().Top),
-            HitKind.Mark => new Point(MarkCellRect(_hover.Index).Right, MarkCellRect(_hover.Index).Top),
-            _ => new Point(Width, 0)
+            HitKind.Main => MainCellRect(),
+            HitKind.Action => ActionCellRect(_hover.Index),
+            HitKind.Star => StarCellRect(),
+            HitKind.AddMark => AddMarkCellRect(),
+            HitKind.Mark => MarkCellRect(_hover.Index),
+            _ => new Rectangle(0, 0, Width, RowHeight)
         };
+        Rectangle work = Screen.FromRectangle(Bounds).WorkingArea;
+        Size est = TextRenderer.MeasureText(text, SystemFonts.StatusFont);
+        int tipW = Math.Max(80, est.Width + 20);
+        int cellScreenRight = PointToScreen(new Point(cell.Right, cell.Top)).X;
+        Point anchor = (cellScreenRight + tipW + 12 > work.Right)
+            ? new Point(cell.Left - tipW - 6, cell.Top)
+            : new Point(cell.Right + 4, cell.Top);
         _toolTip.Show(text, this, anchor, 3200);
     }
 
@@ -545,6 +570,7 @@ internal sealed class EdgeDockForm : Form
 
     private void HandleClick(HitTarget target)
     {
+        DiagLog.Info($"EdgeDock click kind={target.Kind} index={target.Index} expanded={_expanded} markExpanded={_markExpanded}");
         switch (target.Kind)
         {
             case HitKind.Main:
@@ -621,6 +647,7 @@ internal sealed class EdgeDockForm : Form
         remove.Click += (_, _) => MarkDeleteRequested?.Invoke(captured);
         menu.Items.Add(remove);
         _markMenu = menu;
+        try { NativeMethods.SetForegroundWindow(Handle); } catch { }
         menu.Show(screenPoint);
     }
 
