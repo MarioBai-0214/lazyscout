@@ -42,7 +42,7 @@ jobs:
         run: dotnet build windows/src/LazyScout.Win/LazyScout.Win.csproj -c Release --no-restore
 
       - name: Package (self-contained + zip + checksum)
-        run: ./windows/build_win.ps1 -SelfContained -Zip -SkipTests
+        run: ./windows/build_win.ps1 -SelfContained:$true -Zip -SkipTests
 
       - name: Smoke test (--selftest)
         run: |

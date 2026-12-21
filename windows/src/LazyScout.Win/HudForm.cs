@@ -40,13 +40,6 @@ internal sealed class HudForm : Form
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
         _font = new Font("Segoe UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
 
-        _holdTimer = new System.Windows.Forms.Timer { Interval = HoldMs };
-        _holdTimer.Tick += (_, _) =>
-        {
-            _holdTimer.Stop();
-            _fadeTimer.Start();
-        };
-
         _fadeTimer = new System.Windows.Forms.Timer { Interval = FadeIntervalMs };
         _fadeTimer.Tick += (_, _) =>
         {
@@ -61,6 +54,13 @@ internal sealed class HudForm : Form
             {
                 Opacity = next;
             }
+        };
+
+        _holdTimer = new System.Windows.Forms.Timer { Interval = HoldMs };
+        _holdTimer.Tick += (_, _) =>
+        {
+            _holdTimer.Stop();
+            _fadeTimer.Start();
         };
     }
 
